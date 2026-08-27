@@ -45,9 +45,43 @@ public partial class MavlinkLogConvertViewModel : ViewModelBase {
   private Task ConvertGpx() => Convert("gpx", "GPX", (track, outPath) =>
       DataFlashLog.WriteGpxTrack(track, outPath));
 
+  [RelayCommand]
+  private Task ConvertCsv() => ExportFile(
+      "csv", "CSV", (input, output) =>
+          $"Wrote {TlogExportService.WriteCsv(input, output)} decoded packets to {output}");
+
+  [RelayCommand]
+  private Task ConvertText() => ExportFile(
+      "txt", "human-readable text", (input, output) =>
+          $"Wrote {TlogExportService.WriteHumanReadable(input, output)} decoded packets to {output}");
+
+  [RelayCommand]
+  private Task ExtractParameters() => ExportFile(
+      "param", "parameters", (input, output) => {
+        int count = TlogExportService.WriteParameters(input, output);
+        if (count == 0) {
+          throw new InvalidOperationException("No PARAM_VALUE messages were found in the tlog.");
+        }
+        return $"Wrote {count} parameters to {output}";
+      });
+
+  [RelayCommand]
+  private Task ExtractWaypoints() => ExportFile(
+      "waypoints", "mission snapshots", (input, output) => {
+        var files = TlogExportService.WriteWaypointSnapshots(input, output);
+        if (files.Count == 0) {
+          throw new InvalidOperationException("No complete mission transfer was found in the tlog.");
+        }
+        return $"Wrote {files.Count} unique mission snapshot(s): {string.Join(", ", files)}";
+      });
+
   private async Task Convert(string ext, string label,
       Action<IReadOnlyList<(double lat, double lng, double alt, DateTime time)>, string> write) {
     if (_tlogPath == null || IsBusy) {
+      return;
+    }
+    if (!await ConfirmSensitiveExport(label)) {
+      Status = $"{label} export cancelled.";
       return;
     }
     var dest = await PickSaveAsync(Path.GetFileNameWithoutExtension(_tlogPath) + "." + ext, ext);
@@ -74,9 +108,40 @@ public partial class MavlinkLogConvertViewModel : ViewModelBase {
     }
   }
 
+  private async Task ExportFile(
+      string extension, string label, Func<string, string, string> export) {
+    if (_tlogPath == null || IsBusy) {
+      return;
+    }
+    if (!await ConfirmSensitiveExport(label)) {
+      Status = $"{label} export cancelled.";
+      return;
+    }
+    var output = await PickSaveAsync(
+        Path.GetFileNameWithoutExtension(_tlogPath) + "." + extension, extension);
+    if (output == null) {
+      return;
+    }
+
+    IsBusy = true;
+    Status = $"Exporting {label}…";
+    try {
+      string input = _tlogPath;
+      Status = await Task.Run(() => export(input, output));
+    } catch (Exception ex) {
+      Status = $"{label} export failed: " + ex.Message;
+    } finally {
+      IsBusy = false;
+    }
+  }
+
   [RelayCommand]
   private async Task ConvertMatlab() {
     if (_tlogPath == null || IsBusy) {
+      return;
+    }
+    if (!await ConfirmSensitiveExport("Matlab")) {
+      Status = "Matlab export cancelled.";
       return;
     }
     IsBusy = true;
@@ -91,6 +156,10 @@ public partial class MavlinkLogConvertViewModel : ViewModelBase {
       IsBusy = false;
     }
   }
+
+  private static Task<bool> ConfirmSensitiveExport(string label) =>
+      Dialogs.ConfirmDangerous(
+          $"Export {label}", Dialogs.SensitiveExportWarning, "EXPORT FILE");
 
   private static List<(double lat, double lng, double alt, DateTime time)> ReadTlogTrack(string path) {
     var track = new List<(double lat, double lng, double alt, DateTime time)>();

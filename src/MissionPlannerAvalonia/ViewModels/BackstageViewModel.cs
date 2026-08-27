@@ -1,7 +1,9 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
@@ -52,9 +54,22 @@ public partial class BackstagePage : ObservableObject {
   private bool _visible = true;
 
   public ViewModelBase Content => _content ??= _factory();
+  public ViewModelBase? CreatedContent => _content;
+
+  internal ViewModelBase? ResetContent() {
+    var previous = _content;
+    _content = null;
+    if (previous is IDeactivationAware lifecycle) {
+      lifecycle.Deactivate();
+    }
+    if (previous is IDisposable disposable) {
+      disposable.Dispose();
+    }
+    return previous;
+  }
 }
 
-public partial class BackstageViewModel : ViewModelBase {
+public partial class BackstageViewModel : ViewModelBase, IDeactivationAware, IDisposable {
   public ObservableCollection<BackstagePage> Pages { get; } = new();
 
   [ObservableProperty]
@@ -71,19 +86,51 @@ public partial class BackstageViewModel : ViewModelBase {
   private bool _showParamLoading;
 
   private readonly Avalonia.Threading.DispatcherTimer _paramLoadTimer;
+  private bool _disposed;
 
   protected BackstageViewModel(string? persistKey = null) {
     _persistKey = persistKey;
     AppState.ConnectionChanged += OnConnectionChanged;
+    DisplayViewService.Changed += OnDisplayViewChanged;
     _paramLoadTimer = new Avalonia.Threading.DispatcherTimer {
       Interval = TimeSpan.FromMilliseconds(300),
     };
-    _paramLoadTimer.Tick += (_, _) =>
-        ShowParamLoading = AppState.IsConnected && !ParamLoading.GotAllParams;
+    _paramLoadTimer.Tick += (_, _) => {
+      bool wasLoading = ShowParamLoading;
+      bool connected = AppState.IsConnected;
+      ShowParamLoading = connected && !ParamLoading.ParametersReady;
+      if (connected && wasLoading && !ShowParamLoading
+          && CurrentContent is IActivationAware activation) {
+        activation.Activate();
+      }
+    };
     _paramLoadTimer.Start();
   }
 
   private void OnConnectionChanged() {
+    if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) {
+      RefreshForConnectionChange();
+    } else {
+      Avalonia.Threading.Dispatcher.UIThread.Post(RefreshForConnectionChange);
+    }
+  }
+
+  private void RefreshForConnectionChange() {
+    var selected = SelectedPage;
+    bool resetSelected = selected?.RequiresConnection == true;
+    foreach (var page in Pages.Where(page => page.RequiresConnection)) {
+      page.ResetContent();
+    }
+    RefreshVisibility();
+    if (resetSelected && ReferenceEquals(SelectedPage, selected)) {
+      CurrentContent = selected!.Content;
+      if (ParamLoading.ParametersReady && CurrentContent is IActivationAware activation) {
+        activation.Activate();
+      }
+    }
+  }
+
+  private void OnDisplayViewChanged(object? sender, EventArgs e) {
     if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) {
       RefreshVisibility();
     } else {
@@ -94,7 +141,9 @@ public partial class BackstageViewModel : ViewModelBase {
   protected void RefreshVisibility() {
     bool connected = AppState.IsConnected;
     foreach (var p in Pages) {
-      bool vis = (!p.RequiresConnection || connected) && (p.VisibleWhen?.Invoke() ?? true);
+      bool vis = (!p.RequiresConnection || connected)
+          && (!p.IsAdvanced || DisplayViewService.Current.isAdvancedMode)
+          && (p.VisibleWhen?.Invoke() ?? true);
 
       p.Visible = vis && (p.Group?.IsExpanded ?? true);
     }
@@ -105,15 +154,48 @@ public partial class BackstageViewModel : ViewModelBase {
   }
 
   partial void OnSelectedPageChanged(BackstagePage? oldValue, BackstagePage? newValue) {
-    if (oldValue != null)
+    if (oldValue?.CreatedContent is IDeactivationAware lifecycle) {
+      lifecycle.Deactivate();
+    }
+    if (oldValue != null) {
       oldValue.IsSelected = false;
+    }
     if (newValue != null) {
       newValue.IsSelected = true;
       CurrentContent = newValue.Content;
+      if ((!newValue.RequiresConnection || ParamLoading.ParametersReady)
+          && CurrentContent is IActivationAware activation) {
+        activation.Activate();
+      }
       if (_persistKey != null && !newValue.IsSub) {
         MissionPlanner.Utilities.Settings.Instance[_persistKey] = newValue.Header;
       }
     }
+  }
+
+  public void Deactivate() {
+    if (CurrentContent is IDeactivationAware lifecycle) {
+      lifecycle.Deactivate();
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _paramLoadTimer.Stop();
+    AppState.ConnectionChanged -= OnConnectionChanged;
+    DisplayViewService.Changed -= OnDisplayViewChanged;
+    foreach (var content in Pages.Select(page => page.CreatedContent).OfType<ViewModelBase>().Distinct()) {
+      if (content is IDeactivationAware lifecycle) {
+        lifecycle.Deactivate();
+      }
+      if (content is IDisposable disposable) {
+        disposable.Dispose();
+      }
+    }
+    ParamLoading.Dispose();
   }
 
   [RelayCommand]
@@ -128,6 +210,25 @@ public partial class BackstageViewModel : ViewModelBase {
       return;
     }
     SelectedPage = page;
+  }
+
+  public bool SelectPage(string header) {
+    var page = Pages.FirstOrDefault(candidate =>
+        string.Equals(candidate.Header, header, StringComparison.Ordinal));
+    if (page == null || page.IsHeader) {
+      return false;
+    }
+
+    if (page.Group is { IsExpanded: false } group) {
+      group.IsExpanded = true;
+    }
+    RefreshVisibility();
+    if (!page.Visible) {
+      return false;
+    }
+
+    SelectedPage = page;
+    return true;
   }
 
   private BackstagePage? _currentGroup;

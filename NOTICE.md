@@ -10,7 +10,7 @@ interface of **ArduPilot Mission Planner**.
 - Mission Planner is licensed under the **GNU General Public License v3.0** (see `LICENSE`).
 - This project links Mission Planner's library code (`ExtLibs/…`: Mavlink, Comms, Core,
   Utilities, ArduPilot, MissionPlanner.Drawing, …) **unmodified**, included as a git submodule
-  pinned to upstream commit `14840eb0cd56b6ad824e05475383484d3213678f`.
+  pinned to upstream commit `67a3c4f22bd1b38ac499f9756902e04fa4ed8444`.
 
 ## What this project changes
 
@@ -18,7 +18,29 @@ interface of **ArduPilot Mission Planner**.
   app runs natively on macOS (Apple Silicon), Linux and Windows.
 - All flight/protocol/log/param/mission **logic is reused unchanged** from Mission Planner's libraries
   via project reference — only the presentation layer (Views + ViewModels) is new.
-- See `MissionPlannerAvalonia/PORT_STATUS.md` for the page-by-page port state.
+- See `docs/PORT_STATUS.md` for the page-by-page port state.
+
+## BLE transport dependencies
+
+- `Linux.Bluetooth` © 2024 Xeno Innovations, Inc. is used for the Linux BlueZ/D-Bus
+  transport under Apache License 2.0; see `LICENSES/Apache-2.0.txt`.
+- `Tmds.DBus` © Tom Deseyn and Alp Toker is used by that transport under the MIT
+  License; see `LICENSES/MIT-Tmds.DBus.txt`.
+- Unmodified `SimpleBLE` 0.7.3 provides the official Mission Planner-compatible Windows transport
+  and the macOS CoreBluetooth transport under GPLv3; exact source, release assets and pinned hashes
+  are recorded in `LICENSES/SimpleBLE-0.7.3-NOTICE.txt`.
+
+## macOS joystick dependency
+
+- `HIDSharp` © 2010–2025 James F. Bellinger is used for the macOS IOKit HID joystick
+  transport under Apache License 2.0; see `LICENSES/Apache-2.0.txt`.
+
+## Video runtime dependency
+
+- `LibVLCSharp` provides the managed video API and `VLC media player` 3.0.23 provides the native
+  runtime. Windows uses the official VideoLAN NuGet; macOS Intel and Apple-Silicon artifacts bundle
+  the corresponding unmodified official VideoLAN runtime. Exact binary/source URLs, sizes, hashes
+  and upstream GPL/LGPL notices are recorded in `LICENSES/VLC-3.0.23-NOTICE.txt`.
 
 ## License of this project
 

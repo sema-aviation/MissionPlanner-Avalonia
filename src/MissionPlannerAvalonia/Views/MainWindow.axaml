@@ -17,7 +17,7 @@
   MinWidth="1120"
   MinHeight="720"
   Icon="/Assets/appicon.ico"
-  Title="Mission Planner"
+  Title="{Binding WindowTitle}"
 >
   <Design.DataContext>
     <vm:MainWindowViewModel />
@@ -28,21 +28,27 @@
   </Window.Resources>
 
   <DockPanel>
-    <Border DockPanel.Dock="Top" Background="{DynamicResource MpBg}" Height="64">
+    <Border DockPanel.Dock="Top" Background="{DynamicResource MpBg}"
+            Height="{Binding HeaderHeight}"
+            PointerEntered="OnHeaderPointerEntered"
+            PointerExited="OnHeaderPointerExited">
       <Border.ContextMenu>
         <ContextMenu>
+          <MenuItem Header="Auto Hide Menu" ToggleType="CheckBox"
+                    IsChecked="{Binding MenuAutoHide, Mode=TwoWay}"
+                    IsVisible="{Binding ShowMenuAutoHideOption}" />
           <MenuItem Header="Full Screen" Click="OnFullScreen" />
           <MenuItem Header="Readonly" Click="OnToggleReadonly" />
           <Separator />
           <MenuItem Header="Link Stats" Click="OnLinkStats" />
           <MenuItem Header="Connection Options" Click="OnConnectionOptions" />
           <MenuItem Header="Download Logs (MAVLink)" Click="OnDownloadLogs" />
-          <MenuItem Header="Tlog Convert (KML/GPX/Matlab)" Click="OnMavlinkLogConvert" />
+          <MenuItem Header="Tlog Convert / Extract" Click="OnMavlinkLogConvert" />
           <Separator />
-          <MenuItem Header="Connection List (not ported)" IsEnabled="False" />
+          <MenuItem Header="Connection List…" Click="OnConnectionList" />
         </ContextMenu>
       </Border.ContextMenu>
-      <Grid ColumnDefinitions="*,Auto,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
         <ScrollViewer
           Grid.Column="0"
           HorizontalScrollBarVisibility="Auto"
@@ -99,6 +105,7 @@
             </Button>
             <Button
               Classes="nav"
+              IsVisible="{Binding ShowSimulation}"
               Classes.active="{Binding ActiveTab, Converter={StaticResource Eq}, ConverterParameter=SIMULATION}"
               Command="{Binding NavigateCommand}"
               CommandParameter="SIMULATION"
@@ -111,6 +118,7 @@
             </Button>
             <Button
               Classes="nav"
+              IsVisible="{Binding ShowHelp}"
               Classes.active="{Binding ActiveTab, Converter={StaticResource Eq}, ConverterParameter=HELP}"
               Command="{Binding NavigateCommand}"
               CommandParameter="HELP"
@@ -124,8 +132,38 @@
           </StackPanel>
         </ScrollViewer>
 
+        <Menu Grid.Column="1" Background="Transparent" VerticalAlignment="Center">
+          <MenuItem Header="TOOLS">
+            <MenuItem Header="Developer Tools     Ctrl+F" Click="OnAdvancedTools" />
+            <MenuItem Header="Plugin Manager     Ctrl+P" Click="OnPluginManager" />
+            <Separator />
+            <MenuItem Header="MAVLink Inspector     Ctrl+I" Click="OnMavlinkInspector" />
+            <MenuItem Header="MAVLink Mirror" Click="OnMavlinkMirror" />
+            <MenuItem Header="NMEA Output     Ctrl+G" Click="OnNmeaOutput" />
+            <MenuItem Header="Cursor-on-Target / TAK Output" Click="OnCotOutput" />
+            <MenuItem Header="DataFlash Spectrogram     Ctrl+L" Click="OnSpectrogram" />
+            <MenuItem Header="Map Tile Cache     Ctrl+X" Click="OnMapCache" />
+            <MenuItem Header="3D Terrain View" Click="OnTerrain3D" />
+            <MenuItem Header="MAVLink Device Operations     Ctrl+J" Click="OnDeviceOperations" />
+            <MenuItem Header="RF Propagation Settings     Ctrl+W" Click="OnPropagationSettings" />
+            <MenuItem Header="Follow Me (NMEA GPS)…" Click="OnFollowMe" />
+            <MenuItem Header="Moving Base (NMEA GPS)…" Click="OnMovingBase" />
+            <MenuItem Header="Swarm Formation (Beta)" Click="OnFormationControl" />
+            <MenuItem Header="Swarm Follow Path (Beta)" Click="OnFollowPathControl" />
+            <MenuItem Header="Swarm Follow Leader (Beta)" Click="OnFollowLeaderControl" />
+            <MenuItem Header="Swarm Waypoint Leader (Beta)" Click="OnWaypointLeaderControl" />
+            <MenuItem Header="Swarm Sequence Layout Editor (Beta)" Click="OnSequenceControl" />
+            <Separator />
+            <MenuItem Header="Link Statistics" Click="OnLinkStats" />
+            <MenuItem Header="Connection Options" Click="OnConnectionOptions" />
+            <MenuItem Header="Download Logs (MAVLink)" Click="OnDownloadLogs" />
+            <MenuItem Header="Tlog Convert / Extract" Click="OnMavlinkLogConvert" />
+            <MenuItem Header="OSD Video — Telemetry Overlay" Click="OnOsdVideoOverlay" />
+          </MenuItem>
+        </Menu>
+
         <Button
-          Grid.Column="1"
+          Grid.Column="2"
           Command="{Binding OpenArduPilotSiteCommand}"
           Background="Transparent"
           BorderThickness="0"
@@ -144,24 +182,41 @@
           />
         </Button>
 
-        <StackPanel
-          Grid.Column="2"
-          Orientation="Horizontal"
+        <Grid
+          Grid.Column="3"
+          RowDefinitions="Auto,Auto"
           VerticalAlignment="Center"
-          Spacing="6"
           Margin="8,0,12,0"
           DataContext="{Binding Connection}"
         >
-          <ComboBox
-            Width="180"
-            ItemsSource="{Binding Ports}"
-            SelectedItem="{Binding SelectedPort}"
-            PlaceholderText="serial port"
-          />
-          <ComboBox Width="90" ItemsSource="{Binding Bauds}" SelectedItem="{Binding SelectedBaud}" />
-          <Button Content="⟳" Command="{Binding RefreshPortsCommand}" ToolTip.Tip="Refresh ports" />
-          <Button Content="{Binding ConnectText}" Command="{Binding ToggleConnectCommand}" MinWidth="110" />
-        </StackPanel>
+          <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6">
+            <ComboBox
+              Width="180"
+              ItemsSource="{Binding Ports}"
+              SelectedItem="{Binding SelectedPort}"
+              PlaceholderText="serial port"
+              IsEnabled="{Binding CanEditConnection}"
+            />
+            <NumericUpDown Width="105" Minimum="1" Maximum="10000000" Increment="1"
+                           FormatString="0" Value="{Binding SelectedBaud}"
+                           IsEnabled="{Binding CanEditBaud}"
+                           ToolTip.Tip="Serial baud rate; saved separately for each port" />
+            <ComboBox Width="170" ItemsSource="{Binding VehicleChoices}"
+                      SelectedItem="{Binding SelectedVehicle}"
+                      IsVisible="{Binding VehicleSelectorVisible}"
+                      ToolTip.Tip="Active MAVLink system and component" />
+            <CheckBox Content="Auto" IsChecked="{Binding AutoConnect}" VerticalAlignment="Center"
+                      ToolTip.Tip="Connect to the saved endpoint when the application starts" />
+            <Button Content="⟳" Command="{Binding RefreshPortsCommand}" ToolTip.Tip="Refresh ports" />
+            <Button Content="{Binding ConnectText}" Command="{Binding ToggleConnectCommand}" MinWidth="110" />
+          </StackPanel>
+          <Grid Grid.Row="1" ColumnDefinitions="*,120" ColumnSpacing="6" Margin="0,2,0,0">
+            <TextBlock Text="{Binding Status}" FontSize="10" TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" ToolTip.Tip="{Binding Status}" />
+            <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Progress}"
+                         Height="4" VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
       </Grid>
     </Border>
 

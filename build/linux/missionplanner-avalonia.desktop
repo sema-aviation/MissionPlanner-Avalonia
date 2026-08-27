@@ -5,6 +5,6 @@ Comment=Ground control station for ArduPilot vehicles
 Exec=@INSTALL_DIR@/MissionPlannerAvalonia
 Icon=@INSTALL_DIR@/missionplanner-avalonia.png
 Terminal=false
-Categories=Science;Engineering;Utility;
+Categories=Science;
 Keywords=ArduPilot;Drone;UAV;MAVLink;GCS;Pixhawk;Telemetry;
 StartupWMClass=MissionPlannerAvalonia

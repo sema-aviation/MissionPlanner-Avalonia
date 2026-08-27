@@ -11,7 +11,7 @@
   x:DataType="vm:GeoRefViewModel"
   Background="{DynamicResource MpControlBg}"
 >
-  <Grid Margin="12" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto">
+  <Grid Margin="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto">
 
     <Grid Grid.Row="0" ColumnDefinitions="120,*,Auto" Margin="0,0,0,6">
       <TextBlock Grid.Column="0" Text="Log file:" Foreground="#DDD" VerticalAlignment="Center" />
@@ -28,6 +28,8 @@
     <WrapPanel Grid.Row="2" Orientation="Horizontal" ItemSpacing="14" LineSpacing="6" Margin="0,0,0,6">
       <RadioButton GroupName="mode" Content="CAM message sync" IsChecked="{Binding UseCamMessages}"
                    Foreground="#DDD" />
+      <RadioButton GroupName="mode" Content="TRIG message sync" IsChecked="{Binding UseTrigMessages}"
+                   Foreground="#DDD" />
       <RadioButton GroupName="mode" Content="Time offset" Foreground="#DDD" />
       <StackPanel Orientation="Horizontal" Spacing="4">
         <TextBlock Text="Offset (s):" Foreground="#DDD" VerticalAlignment="Center" />
@@ -36,12 +38,32 @@
       <CheckBox Content="Use GPS2" IsChecked="{Binding UseGps2}" Foreground="#DDD" />
     </WrapPanel>
 
-    <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+    <WrapPanel Grid.Row="3" Orientation="Horizontal" ItemSpacing="14" LineSpacing="6" Margin="0,0,0,6">
+      <StackPanel Orientation="Horizontal" Spacing="4">
+        <TextBlock Text="Shutter lag (ms):" Foreground="#DDD" VerticalAlignment="Center" />
+        <NumericUpDown Width="100" Minimum="-60000" Maximum="60000" Increment="10"
+                       Value="{Binding ShutterLagMilliseconds}" />
+      </StackPanel>
+      <CheckBox Content="Use AMSL altitude" IsChecked="{Binding UseAmslAltitude}"
+                Foreground="#DDD" />
+      <CheckBox Content="Prefer GPS altitude" IsChecked="{Binding UseGpsAltitude}"
+                Foreground="#DDD" />
+      <StackPanel Orientation="Horizontal" Spacing="4">
+        <TextBlock Text="Base altitude adjustment (m):" Foreground="#DDD"
+                   VerticalAlignment="Center" />
+        <NumericUpDown Width="110" Minimum="-10000" Maximum="10000" Increment="1"
+                       FormatString="0.###"
+                       Value="{Binding BaseAltitudeAdjustmentMeters, Mode=TwoWay}" />
+      </StackPanel>
+    </WrapPanel>
+
+    <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
       <Button x:Name="GeoTagBtn" Content="Geo Tag" />
+      <Button x:Name="EstimateOffsetBtn" Content="Estimate Offset" />
       <TextBlock Text="{Binding Status}" Foreground="#9Fd" VerticalAlignment="Center" />
     </StackPanel>
 
-    <DataGrid Grid.Row="4" x:Name="ResultsGrid" ItemsSource="{Binding Results}"
+    <DataGrid Grid.Row="5" x:Name="ResultsGrid" ItemsSource="{Binding Results}"
               IsReadOnly="True" AutoGenerateColumns="False" Background="#2b2c2d">
       <DataGrid.Columns>
         <DataGridTextColumn Header="Photo" Binding="{Binding Photo}" Width="2*" />
@@ -52,7 +74,7 @@
       </DataGrid.Columns>
     </DataGrid>
 
-    <TextBox Grid.Row="5" Text="{Binding OutputLog}" IsReadOnly="True" AcceptsReturn="True"
+    <TextBox Grid.Row="6" Text="{Binding OutputLog}" IsReadOnly="True" AcceptsReturn="True"
              TextWrapping="NoWrap" Height="130" Margin="0,8,0,0"
              FontFamily="Consolas,Menlo,monospace" Background="#1e1f20" Foreground="#CCC"
              ScrollViewer.VerticalScrollBarVisibility="Auto"

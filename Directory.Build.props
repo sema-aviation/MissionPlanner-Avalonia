@@ -7,6 +7,9 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- external/ has its own Directory.Build.props, so this gate applies only to port-owned
+         source, tests and compatibility projects. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
 
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
 
@@ -17,10 +20,5 @@
     <Copyright>Copyright © 2026 Sema Aviation. Based on ArduPilot Mission Planner © Michael Oborne (GPLv3).</Copyright>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/sema-aviation/MissionPlanner-Avalonia</RepositoryUrl>
-    <!-- CalVer: YEAR.MONTH auto-stamped from the UTC build date (matches release.yml's tag
-         check); only the patch (release number within the month) is set by hand. Override at
-         build time with -p:VersionPatch=N. The window title + Help read this via AppVersion. -->
-    <VersionPatch Condition="'$(VersionPatch)' == ''">0</VersionPatch>
-    <Version>$([System.DateTime]::UtcNow.Year).$([System.DateTime]::UtcNow.Month).$(VersionPatch)</Version>
   </PropertyGroup>
 </Project>

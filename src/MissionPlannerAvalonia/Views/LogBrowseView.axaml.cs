@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using MissionPlanner.Utilities;
 using MissionPlannerAvalonia.Services;
 using MissionPlannerAvalonia.ViewModels;
 
@@ -17,6 +18,8 @@ public partial class LogBrowseView : UserControl {
   public LogBrowseView() {
     InitializeComponent();
     OpenBtn.Click += OnOpen;
+    IndexBtn.Click += (_, _) => LogIndexWindow.OpenWindow(Settings.Instance.LogDir);
+    MagFitBtn.Click += (_, _) => OfflineMagFitWindow.OpenWindow(Vm?.CurrentPath);
     GraphBtn.Click += (s, e) => OnGraphAxis(false);
     GraphRightBtn.Click += (s, e) => OnGraphAxis(true);
     RemoveBtn.Click += OnRemove;
@@ -25,6 +28,8 @@ public partial class LogBrowseView : UserControl {
     ModeBtn.Click += (s, e) => OnOverlay("MODE", "Mode", ScottPlot.Colors.Yellow);
     ErrBtn.Click += (s, e) => OnOverlay("ERR", "Subsys", ScottPlot.Colors.Red);
     EvBtn.Click += (s, e) => OnOverlay("EV", "Id", ScottPlot.Colors.Cyan);
+    MsgBtn.Click += OnMessages;
+    ParamsBtn.Click += OnParameters;
     GridToggle.IsCheckedChanged += OnGridToggle;
     Plot.PointClicked += OnPlotPointClicked;
     RowsGrid.SelectionChanged += OnRowSelected;
@@ -139,8 +144,10 @@ public partial class LogBrowseView : UserControl {
           Plot.SetAxisLabels("Time (s)", "Value", "DataFlash");
           vm.Status = $"Plotted {c.xs.Count} points of {expr}.";
         } else {
-          vm.Status = $"Could not evaluate '{expr}' (single message type only).";
+          vm.Status = $"Could not evaluate '{expr}'.";
         }
+      } catch (Exception ex) {
+        vm.Status = $"Could not evaluate '{expr}': {ex.Message}";
       } finally {
         vm.Busy = false;
       }
@@ -191,25 +198,54 @@ public partial class LogBrowseView : UserControl {
       return;
     }
     Plot.ClearAll();
-    int plotted = 0, skipped = 0;
-    foreach (var curve in preset.Curves) {
-
-      var data = await Task.Run(() => {
-        if (LogBrowseViewModel.IsExpression(curve.Expression)) {
-          return vm.ReadExpressionCurve(curve.Expression);
+    var alternatives = vm.ResolvePresetAlternatives(preset);
+    if (alternatives.Count == 0) {
+      vm.Status = $"Preset '{preset.Name}' has no expression compatible with this log.";
+      return;
+    }
+    var best = new List<(GraphCurve Curve,
+        (IReadOnlyList<double> xs, IReadOnlyList<double> ys) Data)>();
+    int bestCurveCount = 0;
+    foreach (var alternative in alternatives) {
+      var candidate = new List<(GraphCurve,
+          (IReadOnlyList<double> xs, IReadOnlyList<double> ys))>();
+      foreach (var curve in alternative) {
+        (IReadOnlyList<double> xs, IReadOnlyList<double> ys)? data;
+        try {
+          data = await Task.Run(() => {
+            if (LogBrowseViewModel.IsExpression(curve.Expression)) {
+              return vm.ReadExpressionCurve(curve.Expression);
+            }
+            var parts = curve.Expression.Split('.');
+            return parts.Length == 2 ? vm.ReadCurve(parts[0], parts[1]) : null;
+          });
+        } catch (Exception) {
+          data = null;
         }
-        var parts = curve.Expression.Split('.');
-        return parts.Length == 2 ? vm.ReadCurve(parts[0], parts[1]) : null;
-      });
-      if (data is { } d) {
-        Plot.SetSeries($"{curve.Expression}{(curve.Axis == 2 ? " (R)" : "")}", d.xs, d.ys,
-            rightAxis: curve.Axis == 2);
-        plotted++;
-      } else {
-        skipped++;
+        if (data is { } found) {
+          candidate.Add((curve, found));
+        }
+      }
+      if (candidate.Count > best.Count) {
+        best = candidate.Select(item => (item.Item1, item.Item2)).ToList();
+        bestCurveCount = alternative.Count;
+        if (best.Count == bestCurveCount) {
+          break;
+        }
       }
     }
-    vm.Status = $"Preset '{preset.Name}': {plotted} plotted, {skipped} skipped (missing/cross-type).";
+    foreach (var item in best) {
+      var curve = item.Curve;
+      var data = item.Data;
+      Plot.SetSeries($"{curve.Expression}{(curve.Axis == 2 ? " (R)" : "")}", data.xs, data.ys,
+          rightAxis: curve.Axis == 2);
+    }
+    if (best.Count == 0) {
+      vm.Status = $"Preset '{preset.Name}' has no data in this log.";
+    } else {
+      vm.Status = $"Preset '{preset.Name}': {best.Count} plotted, "
+          + $"{bestCurveCount - best.Count} skipped.";
+    }
   }
 
   private void OnOverlay(string type, string field, ScottPlot.Color color) {
@@ -221,6 +257,49 @@ public partial class LogBrowseView : UserControl {
       Plot.AddVerticalLine(x, color, label);
     }
     vm.Status = $"{type}: {marks.Count} markers.";
+  }
+
+  private async void OnMessages(object? sender, RoutedEventArgs e) {
+    if (Vm is not { CurrentPath: not null } vm
+        || TopLevel.GetTopLevel(this) is not Window owner) {
+      return;
+    }
+    vm.Busy = true;
+    vm.Status = "Reading log messages…";
+    try {
+      var messages = await Task.Run(vm.ReadMessages);
+      const int overlayLimit = 1000;
+      foreach (var message in messages.Take(overlayLimit)) {
+        Plot.AddVerticalLine(message.TimeSeconds, ScottPlot.Colors.Magenta, message.Message);
+      }
+      LogMetadataWindow.ShowMessages(owner, messages);
+      vm.Status = messages.Count <= overlayLimit
+          ? $"MSG: {messages.Count} message marker(s)."
+          : $"MSG: {messages.Count} shown in the table; first {overlayLimit} added to the graph.";
+    } catch (Exception ex) {
+      vm.Status = "Message read failed: " + ex.Message;
+    } finally {
+      vm.Busy = false;
+    }
+  }
+
+  private async void OnParameters(object? sender, RoutedEventArgs e) {
+    if (Vm is not { CurrentPath: { } path } vm
+        || TopLevel.GetTopLevel(this) is not Window owner) {
+      return;
+    }
+    vm.Busy = true;
+    vm.Status = "Reading log parameters…";
+    try {
+      var parameters = await Task.Run(vm.ReadParameters);
+      LogMetadataWindow.ShowParameters(owner, parameters,
+          Path.GetFileNameWithoutExtension(path) + ".param");
+      vm.Status = $"PARM: {parameters.Count} final parameter value(s).";
+    } catch (Exception ex) {
+      vm.Status = "Parameter read failed: " + ex.Message;
+    } finally {
+      vm.Busy = false;
+    }
   }
 
   private void OnGridToggle(object? sender, RoutedEventArgs e) {

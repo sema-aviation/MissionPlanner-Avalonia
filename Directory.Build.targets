@@ -1,0 +1,277 @@
+<Project>
+  <!-- Keep security overrides for vulnerable upstream transitive dependencies outside
+       the submodule so updating MissionPlanner does not create a permanent fork. -->
+  <ItemGroup>
+    <PackageReference Update="log4net" Version="3.3.2" />
+    <PackageReference Update="SharpCompress" Version="0.48.0" />
+    <PackageReference Update="SkiaSharp" Version="2.88.6"
+                      Condition="'$(MSBuildProjectName)' != 'MissionPlannerAvalonia'" />
+    <PackageReference Update="SkiaSharp.NativeAssets.Linux" Version="2.88.6" />
+    <!-- The .NET 10 SDK already supplies newer analyzers than this upstream 6.0 package. -->
+    <PackageReference Remove="Microsoft.CodeAnalysis.NetAnalyzers"
+                      Condition="'$(MSBuildProjectName)' == 'MissionPlanner.Comms'" />
+  </ItemGroup>
+
+  <!-- A few radio/grid sources are linked directly into the Avalonia projects because the
+       original assemblies are Windows-only. Compile generated copies under the upstream
+       nullable/style rules so diagnostics for those files do not require modifying the pinned
+       submodule or disabling diagnostics for any MissionPlannerAvalonia source file. -->
+  <UsingTask TaskName="PrepareLinkedMissionPlannerSource"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile);
+        const string compatibilityHeader =
+            "#nullable disable\n#pragma warning disable IDE0011, IDE0161\n";
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, compatibilityHeader + source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="GenerateLinkedMissionPlannerCompatibilitySources"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'MissionPlannerAvalonia'">
+    <PropertyGroup>
+      <_LinkedMissionPlannerSourceRoot>$(MSBuildThisFileDirectory)external/MissionPlanner</_LinkedMissionPlannerSourceRoot>
+      <_LinkedMissionPlannerOutputRoot>$(IntermediateOutputPath)UpstreamCompatibility</_LinkedMissionPlannerOutputRoot>
+    </PropertyGroup>
+    <PrepareLinkedMissionPlannerSource
+        SourceFile="$(_LinkedMissionPlannerSourceRoot)/Radio/Uploader.cs"
+        DestinationFile="$(_LinkedMissionPlannerOutputRoot)/Radio/Uploader.g.cs" />
+    <PrepareLinkedMissionPlannerSource
+        SourceFile="$(_LinkedMissionPlannerSourceRoot)/Radio/IHex.cs"
+        DestinationFile="$(_LinkedMissionPlannerOutputRoot)/Radio/IHex.g.cs" />
+    <PrepareLinkedMissionPlannerSource
+        SourceFile="$(_LinkedMissionPlannerSourceRoot)/Grid/GridData.cs"
+        DestinationFile="$(_LinkedMissionPlannerOutputRoot)/Grid/GridData.g.cs" />
+    <ItemGroup>
+      <Compile Remove="../../external/MissionPlanner/Radio/Uploader.cs" />
+      <Compile Remove="../../external/MissionPlanner/Radio/IHex.cs" />
+      <Compile Remove="../../external/MissionPlanner/Grid/GridData.cs" />
+      <Compile Remove="$(_LinkedMissionPlannerSourceRoot)/Radio/Uploader.cs" />
+      <Compile Remove="$(_LinkedMissionPlannerSourceRoot)/Radio/IHex.cs" />
+      <Compile Remove="$(_LinkedMissionPlannerSourceRoot)/Grid/GridData.cs" />
+      <Compile Include="$(_LinkedMissionPlannerOutputRoot)/Radio/Uploader.g.cs" />
+      <Compile Include="$(_LinkedMissionPlannerOutputRoot)/Radio/IHex.g.cs" />
+      <Compile Include="$(_LinkedMissionPlannerOutputRoot)/Grid/GridData.g.cs" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'MissionPlanner.Utilities'">
+    <Compile Include="$(MSBuildThisFileDirectory)src/UpstreamCompat/MonoRuntimeSettingsCompatibility.cs"
+             Link="Compatibility/MonoRuntimeSettingsCompatibility.cs" />
+  </ItemGroup>
+
+  <!-- Mission Planner's Settings.GetDataDirectory() uses /usr/share on CoreCLR Linux and
+       aliases all downloaded data to its config folder under Mono. Generate a build-only
+       compatibility copy with an explicit data/cache override, leaving the git submodule clean. -->
+  <UsingTask TaskName="PatchMissionPlannerSettings"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile).Replace("\r\n", "\n");
+        const string collectionsUsing = "using System.Collections.Generic;";
+        const string concurrentUsing = "using System.Collections.Concurrent;\n" + collectionsUsing;
+        if (!source.Contains(collectionsUsing)) {
+          throw new InvalidOperationException("Could not locate Settings collection imports in upstream source.");
+        }
+        source = source.Replace(collectionsUsing, concurrentUsing);
+
+        const string instanceField = "        static Settings _instance;";
+        const string instanceFields = "        static volatile Settings _instance;"
+            + "\n        static readonly object _instanceGate = new object();"
+            + "\n        static readonly object _settingsFileGate = new object();";
+        if (!source.Contains(instanceField)) {
+          throw new InvalidOperationException("Could not locate Settings singleton field in upstream source.");
+        }
+        source = source.Replace(instanceField, instanceFields);
+
+        const string oldInstance = @"        public static Settings Instance
+        {
+            get
+            {
+                if (_instance == null)
+                {
+                    _instance = new Settings();
+                    try
+                    {
+                        _instance.Load();
+                    } catch { }
+                }
+                return _instance;
+            }
+        }";
+        const string newInstance = @"        public static Settings Instance
+        {
+            get
+            {
+                if (_instance == null)
+                {
+                    lock (_instanceGate)
+                    {
+                        if (_instance == null)
+                        {
+                            var instance = new Settings();
+                            try
+                            {
+                                instance.Load();
+                            } catch { }
+                            _instance = instance;
+                        }
+                    }
+                }
+                return _instance;
+            }
+        }";
+        if (!source.Contains(oldInstance)) {
+          throw new InvalidOperationException("Could not locate Settings singleton initialization in upstream source.");
+        }
+        source = source.Replace(oldInstance, newInstance);
+
+        const string dictionaryField =
+            "        public static Dictionary<string, string> config = new Dictionary<string, string>();";
+        const string concurrentField =
+            "        public static ConcurrentDictionary<string, string> config = new ConcurrentDictionary<string, string>();";
+        if (!source.Contains(dictionaryField)) {
+          throw new InvalidOperationException("Could not locate Settings config dictionary in upstream source.");
+        }
+        source = source.Replace(dictionaryField, concurrentField)
+            .Replace("config.Remove(key);", "config.TryRemove(key, out _);");
+
+        const string oldIndexerSetter = @"            set
+            {
+                config[key] = value;
+            }";
+        const string newIndexerSetter = @"            set
+            {
+                if (value == null)
+                {
+                    config.TryRemove(key, out _);
+                    return;
+                }
+
+                config[key] = value;
+            }";
+        if (!source.Contains(oldIndexerSetter)) {
+          throw new InvalidOperationException("Could not locate Settings indexer setter in upstream source.");
+        }
+        source = source.Replace(oldIndexerSetter, newIndexerSetter);
+
+        const string saveStart = "        public void Save()\n        {\n";
+        const string saveEnd = "\n        }\n\n        public void Remove(string key)";
+        int saveStartIndex = source.IndexOf(saveStart, StringComparison.Ordinal);
+        int saveEndIndex = source.IndexOf(saveEnd, saveStartIndex + saveStart.Length,
+            StringComparison.Ordinal);
+        if (saveStartIndex < 0 || saveEndIndex < 0) {
+          throw new InvalidOperationException("Could not locate Settings.Save() in upstream source.");
+        }
+        int saveBodyIndex = saveStartIndex + saveStart.Length;
+        string saveBody = source.Substring(saveBodyIndex, saveEndIndex - saveBodyIndex);
+        string synchronizedSave = saveStart
+            + "            lock (_settingsFileGate)\n"
+            + "            {\n"
+            + "    " + saveBody.Replace("\n", "\n    ") + "\n"
+            + "            }\n"
+            + "        }";
+        source = source.Substring(0, saveStartIndex) + synchronizedSave
+            + source.Substring(saveEndIndex + "\n        }".Length);
+
+        const string field = "public static string CustomUserDataDirectory = \"\";";
+        const string extraField = "public static string CustomDataDirectory = \"\";";
+        if (!source.Contains(extraField)) {
+          source = source.Replace(field, extraField + "\n\n        " + field);
+        }
+
+        string methodMarker = "public static string GetDataDirectory()\n        {";
+        string overrideCode = methodMarker + "\n"
+            + "            if (!string.IsNullOrWhiteSpace(CustomDataDirectory))\n"
+            + "                return Path.GetFullPath(CustomDataDirectory) + Path.DirectorySeparatorChar;";
+        if (!source.Contains(methodMarker)) {
+          throw new InvalidOperationException("Could not locate Settings.GetDataDirectory() in upstream source.");
+        }
+        source = source.Replace(methodMarker, overrideCode);
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="GenerateMissionPlannerSettingsCompatibility"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'MissionPlanner.Utilities'">
+    <PropertyGroup>
+      <_UpstreamSettingsSource>$(MSBuildProjectDirectory)/Settings.cs</_UpstreamSettingsSource>
+      <_CompatibleSettingsSource>$(IntermediateOutputPath)Settings.AppPaths.g.cs</_CompatibleSettingsSource>
+    </PropertyGroup>
+    <PatchMissionPlannerSettings SourceFile="$(_UpstreamSettingsSource)"
+                                 DestinationFile="$(_CompatibleSettingsSource)" />
+    <ItemGroup>
+      <Compile Remove="Settings.cs" />
+      <Compile Include="$(_CompatibleSettingsSource)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The upstream MAVState writes every completed parameter list to paramcache automatically.
+       This port intentionally requires a live read for each connection/device selection: showing
+       parameters from a previous run can lead an operator to configure the wrong UDP device.
+       Generate a build-only copy so the pinned Mission Planner submodule remains untouched. -->
+  <UsingTask TaskName="DisableMissionPlannerParameterPersistence"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile).Replace("\r\n", "\n");
+        const string startMarker = "            bool queuewrite = false;\n";
+        const string endMarker = "            this.packets = new Dictionary<uint, Queue<MAVLinkMessage>>(byte.MaxValue);";
+        int start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        int end = source.IndexOf(endMarker, StringComparison.Ordinal);
+        if (start < 0 || end <= start) {
+          throw new InvalidOperationException("Could not locate MAVState parameter-cache subscription in upstream source.");
+        }
+        const string replacement =
+            "            // MissionPlanner-Avalonia safety policy: parameter lists are session-only.\n";
+        source = source.Substring(0, start) + replacement + source.Substring(end);
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="GenerateMissionPlannerMavStateCompatibility"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'MissionPlanner.ArduPilot'">
+    <PropertyGroup>
+      <_UpstreamMavStateSource>$(MSBuildProjectDirectory)/Mavlink/MAVState.cs</_UpstreamMavStateSource>
+      <_CompatibleMavStateSource>$(IntermediateOutputPath)MAVState.SessionParameters.g.cs</_CompatibleMavStateSource>
+    </PropertyGroup>
+    <DisableMissionPlannerParameterPersistence
+        SourceFile="$(_UpstreamMavStateSource)"
+        DestinationFile="$(_CompatibleMavStateSource)" />
+    <ItemGroup>
+      <!-- MSBuild preserves the default Compile item separator on Windows, so list both forms. -->
+      <Compile Remove="Mavlink/MAVState.cs" />
+      <Compile Remove="Mavlink\MAVState.cs" />
+      <Compile Include="$(_CompatibleMavStateSource)" />
+    </ItemGroup>
+  </Target>
+</Project>

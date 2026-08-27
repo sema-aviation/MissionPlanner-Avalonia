@@ -12,30 +12,35 @@
   x:DataType="vm:FlightPlannerViewModel"
   Background="{DynamicResource MpControlBg}"
 >
-  <Grid ColumnDefinitions="*,168">
-    <Grid Grid.Column="0" RowDefinitions="*,4,210">
-      <ctl:FlightPlannerMap Grid.Row="0" x:Name="Map" />
-      <GridSplitter Grid.Row="1" Background="{DynamicResource MpBg}" ResizeDirection="Rows" />
+  <Grid x:Name="PlannerLayoutGrid" ColumnDefinitions="*,4,168" RowDefinitions="*,4,210">
+    <ctl:FlightPlannerMap x:Name="Map" Grid.Row="0" Grid.Column="0" />
+    <GridSplitter x:Name="HorizontalDockSplitter" Grid.Row="1" Grid.Column="0"
+                  Background="{DynamicResource MpBg}" ResizeDirection="Rows" />
 
-      <Grid Grid.Row="2" RowDefinitions="Auto,*">
+    <Grid x:Name="WaypointPanel" Grid.Row="2" Grid.Column="0" RowDefinitions="Auto,*">
         <WrapPanel Grid.Row="0" Margin="6,4" VerticalAlignment="Center">
-          <ctl:FormField Label="WP Radius" LabelWidth="66" Margin="0,2,12,2">
+          <ctl:FormField Label="{Binding WpRadiusLabel}" LabelWidth="92" Margin="0,2,12,2">
             <NumericUpDown Classes="sm" Value="{Binding WpRadius}" />
           </ctl:FormField>
-          <ctl:FormField Label="Loiter Radius" LabelWidth="80" Margin="0,2,12,2">
+          <ctl:FormField Label="{Binding LoiterRadiusLabel}" LabelWidth="104" Margin="0,2,12,2">
             <NumericUpDown Classes="sm" Value="{Binding LoiterRadius}" />
           </ctl:FormField>
-          <ctl:FormField Label="Default Alt" LabelWidth="66" Margin="0,2,12,2">
-            <NumericUpDown Classes="sm" Value="{Binding DefaultAlt}" />
+          <ctl:FormField Label="{Binding DefaultAltLabel}" LabelWidth="92" Margin="0,2,12,2">
+            <NumericUpDown Classes="sm" Value="{Binding DefaultAltDisplay}" />
           </ctl:FormField>
-          <ctl:FormField Label="Alt Warn" LabelWidth="56" Margin="0,2,12,2">
-            <NumericUpDown Classes="sm" Value="{Binding AltWarn}" />
+          <ctl:FormField Label="Alt Mode" LabelWidth="56" Margin="0,2,12,2">
+            <ComboBox Width="92" ItemsSource="{Binding DefaultFrames}"
+                      SelectedItem="{Binding DefaultFrame}" />
+          </ctl:FormField>
+          <ctl:FormField Label="{Binding AltWarnLabel}" LabelWidth="80" Margin="0,2,12,2">
+            <NumericUpDown Classes="sm" Value="{Binding AltWarnDisplay}" />
           </ctl:FormField>
           <Button Content="Add WP" Command="{Binding AddWaypointCommand}" Margin="0,0,8,0" />
           <CheckBox Content="Spline" IsChecked="{Binding SplineDefault}" Foreground="#E0E0E0"
                     Margin="0,0,10,0" VerticalAlignment="Center" />
           <CheckBox Content="Verify Height" IsChecked="{Binding VerifyHeight}" Foreground="#E0E0E0"
-                    Margin="0,0,10,0" VerticalAlignment="Center" />
+                    Margin="0,0,10,0" VerticalAlignment="Center"
+                    IsVisible="{Binding ShowVerifyHeight}" />
           <TextBlock Text="Zoom" Classes="fieldlbl" Margin="0,0,4,0" />
           <Slider x:Name="ZoomSlider" Width="120" Minimum="3" Maximum="20" Value="17"
                   ValueChanged="OnZoomSliderChanged" VerticalAlignment="Center" Margin="0,0,10,0" />
@@ -90,7 +95,7 @@
             <DataGridTextColumn Header="P4" Binding="{Binding P4}" Width="70" />
             <DataGridTextColumn Header="Lat" Binding="{Binding Lat}" Width="120" />
             <DataGridTextColumn Header="Lon" Binding="{Binding Lng}" Width="120" />
-            <DataGridTextColumn Header="Alt" Binding="{Binding Alt}" Width="80" />
+            <DataGridTextColumn Header="Alt" Binding="{Binding AltDisplay}" Width="80" />
             <DataGridTemplateColumn Header="Frame" Width="90">
               <DataGridTemplateColumn.CellTemplate>
                 <DataTemplate x:DataType="vm:WpRow">
@@ -156,25 +161,33 @@
             </DataGridTemplateColumn>
           </DataGrid.Columns>
         </DataGrid>
-      </Grid>
     </Grid>
 
-    <Border Grid.Column="1" Background="{DynamicResource MpPanelBg}" Padding="6">
-      <ScrollViewer>
-        <StackPanel Spacing="6">
+    <GridSplitter x:Name="VerticalDockSplitter" Grid.Row="0" Grid.RowSpan="3" Grid.Column="1"
+                  Background="{DynamicResource MpBg}" ResizeDirection="Columns" />
+
+    <Border x:Name="ActionPanel" Grid.Row="0" Grid.RowSpan="3" Grid.Column="2"
+            Background="{DynamicResource MpPanelBg}" Padding="6">
+      <ScrollViewer x:Name="ActionScroller" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="ActionItemsPanel" Spacing="6">
           <CheckBox Content="Grid" IsChecked="{Binding ShowGrid}" Foreground="#E0E0E0" />
           <Button Content="View KML" HorizontalAlignment="Stretch" Click="OnViewKml" />
           <ComboBox
             HorizontalAlignment="Stretch"
             ItemsSource="{Binding MapTypes}"
             SelectedItem="{Binding MapType}"
-            SelectionChanged="OnMapTypeChanged"
           />
           <TextBlock Text="Status: ready" Foreground="#BBBBBB" FontSize="11" />
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Button Content="WMS…" HorizontalAlignment="Stretch" Click="OnConfigureWms" />
+            <Button Content="WMTS…" HorizontalAlignment="Stretch" Click="OnConfigureWmts" />
+          </StackPanel>
           <Button Content="Inject Custom Map" HorizontalAlignment="Stretch" Click="OnInjectCustomMap" />
           <Button Content="Survey (Grid)" HorizontalAlignment="Stretch" Click="OnSurveyGrid" />
           <Separator />
           <Button Content="Load File" HorizontalAlignment="Stretch" Click="OnLoadFile" />
+          <Button Content="Load + Append" HorizontalAlignment="Stretch" Click="OnLoadAndAppendFile" />
           <Button Content="Save File" HorizontalAlignment="Stretch" Click="OnSaveFile" />
           <Separator />
           <TextBlock Text="Mission Type" Foreground="#BBBBBB" FontSize="11" />
@@ -183,12 +196,14 @@
             ItemsSource="{Binding MissionTypes}"
             SelectedItem="{Binding MissionType}"
           />
+          <CheckBox Content="Use MAVFTP" IsChecked="{Binding UseMissionMavFtp, Mode=TwoWay}"
+                    ToolTip.Tip="Use ArduPilot @MISSION files when available; automatically falls back to the normal mission protocol" />
           <Button Content="Read" HorizontalAlignment="Stretch" Command="{Binding ReadWaypointsCommand}" />
           <Button Content="Write" HorizontalAlignment="Stretch" Command="{Binding WriteWaypointsCommand}" />
           <Button
             Content="Write Fast"
             HorizontalAlignment="Stretch"
-            Command="{Binding WriteWaypointsCommand}"
+            Command="{Binding WriteWaypointsFastCommand}"
           />
           <Separator />
           <TextBlock Text="Home Location" Foreground="{DynamicResource MpAccentBrush}" FontWeight="Bold" FontSize="12" />
@@ -198,8 +213,8 @@
           <ctl:FormField Orientation="Vertical" Label="Long">
             <TextBox HorizontalAlignment="Stretch" Text="{Binding HomeLng}" />
           </ctl:FormField>
-          <ctl:FormField Orientation="Vertical" Label="ASL">
-            <TextBox HorizontalAlignment="Stretch" Text="{Binding HomeAlt}" />
+          <ctl:FormField Orientation="Vertical" Label="{Binding HomeAltLabel}">
+            <TextBox HorizontalAlignment="Stretch" Text="{Binding HomeAltDisplay}" />
           </ctl:FormField>
           <Button
             Content="Set from Vehicle"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mission Planner
+Comment=Ground control station for ArduPilot vehicles
+Exec=missionplanner-avalonia
+Icon=missionplanner-avalonia
+Terminal=false
+Categories=Science;
+Keywords=ArduPilot;Drone;UAV;MAVLink;GCS;Pixhawk;Telemetry;
+StartupWMClass=MissionPlannerAvalonia

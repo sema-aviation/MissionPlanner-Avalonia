@@ -1,12 +1,17 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.Services;
 
@@ -24,16 +29,33 @@ public sealed class SitlStartOptions {
   public int Speed { get; init; } = 1;
   public string ExtraCmdline { get; init; } = "";
   public bool WipeEeprom { get; init; }
+  public int Instance { get; init; }
+  public int SystemId { get; init; } = 1;
+  public bool UseIdentityParameters { get; init; }
+  public int? SecondarySerialClientPort { get; init; }
 }
+
+internal sealed record SitlSwarmInstancePlan(
+    int Instance,
+    int SystemId,
+    string Home,
+    int? SecondarySerialClientPort);
 
 public class SitlLauncher {
   private const string _sitlBaseUrl =
       "https://firmware.ardupilot.org/Tools/MissionPlanner/sitl/";
   private const string _manifestUrl = "https://firmware.ardupilot.org/manifest.json.gz";
+  // ArduPilot publishes the generated vehicle database at this stable Mission Planner URL.
+  // There is no Tools/autotest/vehicleinfo.py in the source tree (it lives below pysim/),
+  // so pointing at raw.githubusercontent.com here makes every defaults lookup fail with 404.
+  private const string _vehicleInfoUrl =
+      "https://firmware.ardupilot.org/Tools/MissionPlanner/vehicleinfo.py";
+  private const string _autotestBaseUrl =
+      "https://raw.githubusercontent.com/ArduPilot/ardupilot/master/Tools/autotest/";
   private const string _defaultHome = "-35.363261,149.165230,584,353";
   private const string _host = "127.0.0.1";
-  private const int _tcpPort = 5760;
-  private const int _rcOverridePort = 5501;
+  private const int _baseTcpPort = 5760;
+  private const int _baseRcOverridePort = 5501;
 
   private static readonly string[] _cygwinDlls = {
     "cygatomic-1.dll", "cyggcc_s-1.dll", "cyggcc_s-seh-1.dll", "cyggomp-1.dll",
@@ -47,8 +69,10 @@ public class SitlLauncher {
   private Process? _process;
 
   private UdpClient? _rcSend;
+  private int _instance;
 
   private static readonly System.Collections.Generic.List<SitlLauncher> _live = new();
+  private static SitlLauncher? _primaryConnection;
 
   public static void StopAll() {
     SitlLauncher[] all;
@@ -68,11 +92,11 @@ public class SitlLauncher {
 
   public bool IsRunning => _process is { HasExited: false };
 
-  public string TcpEndpoint => $"tcp:{_host}:{_tcpPort}";
+  public int TcpPort => TcpPortForInstance(_instance);
 
-  private static string CacheDir => Path.Combine(
-      Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-      "MissionPlannerAvalonia", "sitl");
+  public string TcpEndpoint => $"tcp:{_host}:{TcpPort}";
+
+  private static string CacheDir => AppPaths.SitlCacheRoot;
 
   public static (string ExeName, string DefaultModel) Map(SitlVehicle vehicle) => vehicle switch {
     SitlVehicle.Plane => ("ArduPlane", "plane"),
@@ -82,12 +106,117 @@ public class SitlLauncher {
     _ => ("ArduCopter", "+"),
   };
 
+  internal static int TcpPortForInstance(int instance) {
+    ArgumentOutOfRangeException.ThrowIfNegative(instance);
+    return checked(_baseTcpPort + 10 * instance);
+  }
+
+  internal static int RcOverridePortForInstance(int instance) {
+    ArgumentOutOfRangeException.ThrowIfNegative(instance);
+    return checked(_baseRcOverridePort + 10 * instance);
+  }
+
+  internal static IReadOnlyList<SitlSwarmInstancePlan> BuildSwarmPlan(
+      double latitude,
+      double longitude,
+      double altitude,
+      int heading,
+      int count,
+      bool chained) {
+    if (count is < 2 or > 50) {
+      throw new ArgumentOutOfRangeException(nameof(count), "SITL swarm size must be between 2 and 50.");
+    }
+
+    var origin = new PointLatLngAlt(latitude, longitude, altitude);
+    var plans = new List<SitlSwarmInstancePlan>(count);
+    for (int instance = count - 1; instance >= 0; instance--) {
+      PointLatLngAlt position = origin.newpos(heading, instance * 4.0);
+      string home = string.Format(CultureInfo.InvariantCulture,
+          "{0},{1},{2},{3}", position.Lat, position.Lng, altitude, heading);
+      int? secondaryClientPort = chained && instance < count - 1
+          ? 5772 + 10 * instance
+          : null;
+      plans.Add(new SitlSwarmInstancePlan(
+          instance, instance + 1, home, secondaryClientPort));
+    }
+    return plans;
+  }
+
+  internal static string BuildIdentityParameters(int systemId) {
+    if (systemId is < 1 or > 255) {
+      throw new ArgumentOutOfRangeException(nameof(systemId));
+    }
+    return "SERIAL0_PROTOCOL=2\n" +
+        "SERIAL1_PROTOCOL=2\n" +
+        $"SYSID_THISMAV={systemId}\n" +
+        $"MAV_SYSID={systemId}\n" +
+        "SIM_TERRAIN=0\n" +
+        "TERRAIN_ENABLE=0\n" +
+        "SCHED_LOOP_RATE=50\n" +
+        "SIM_RATE_HZ=400\n" +
+        "SIM_DRIFT_SPEED=0\n" +
+        "SIM_DRIFT_TIME=0\n";
+  }
+
+  internal static string BuildLaunchArguments(
+      string model,
+      string home,
+      int speed,
+      int instance,
+      string? defaults,
+      string? extraCmdline,
+      bool wipeEeprom,
+      int? secondarySerialClientPort) {
+    if (string.IsNullOrWhiteSpace(model)) {
+      throw new ArgumentException("A SITL model is required.", nameof(model));
+    }
+    if (string.IsNullOrWhiteSpace(home)) {
+      throw new ArgumentException("A SITL home is required.", nameof(home));
+    }
+    _ = TcpPortForInstance(instance);
+
+    string arguments = $"--model {QuoteArgument(model.Trim())} " +
+        $"--home {QuoteArgument(home.Trim())} -O{QuoteArgument(home.Trim())} " +
+        $"-s{Math.Max(1, speed)} --instance {instance} --serial0 tcp:0";
+    if (secondarySerialClientPort is { } serialPort) {
+      if (serialPort is < 1 or > 65535) {
+        throw new ArgumentOutOfRangeException(nameof(secondarySerialClientPort));
+      }
+      arguments += $" --serial2 tcpclient:{_host}:{serialPort}";
+    }
+    if (!string.IsNullOrWhiteSpace(defaults)) {
+      arguments += $" --defaults {QuoteArgument(defaults)}";
+    }
+    if (wipeEeprom) {
+      arguments += " --wipe";
+    }
+    if (!string.IsNullOrWhiteSpace(extraCmdline)) {
+      arguments += " " + extraCmdline.Trim();
+    }
+    return arguments;
+  }
+
   public async Task<bool> StartAsync(SitlStartOptions opts) {
     if (IsRunning) {
       Emit("SITL already running.");
       return true;
     }
 
+    if (opts.Instance is < 0 or > 50) {
+      Emit("SITL instance must be between 0 and 50.");
+      return false;
+    }
+    if (opts.UseIdentityParameters && opts.SystemId is < 1 or > 255) {
+      Emit("SITL system ID must be between 1 and 255.");
+      return false;
+    }
+    if (opts.UseIdentityParameters &&
+        ContainsCommandLineOption(opts.ExtraCmdline, "--defaults")) {
+      Emit("Custom --defaults cannot be combined with swarm identity parameters.");
+      return false;
+    }
+
+    _instance = opts.Instance;
     var (exeName, defaultModel) = Map(opts.Vehicle);
 
     var model = string.IsNullOrWhiteSpace(opts.Model) ? defaultModel : opts.Model.Trim();
@@ -105,22 +234,42 @@ public class SitlLauncher {
       return false;
     }
 
-    var workdir = Path.Combine(CacheDir, SafeDir(model));
+    var workdir = opts.UseIdentityParameters
+        ? Path.Combine(CacheDir, "instances", SafeDir(model), (opts.Instance + 1).ToString(
+            CultureInfo.InvariantCulture))
+        : Path.Combine(CacheDir, SafeDir(model));
     Directory.CreateDirectory(workdir);
 
     var home = string.IsNullOrWhiteSpace(opts.Home) ? _defaultHome : opts.Home.Trim();
     var speed = opts.Speed <= 0 ? 1 : opts.Speed;
 
     var extra = opts.ExtraCmdline?.Trim() ?? "";
-    if (opts.WipeEeprom) {
-      extra = (extra + " --wipe").Trim();
+    string? defaultsArgument = null;
+    if (!ContainsCommandLineOption(extra, "--defaults")) {
+      try {
+        string? defaults = await EnsureDefaultParametersAsync(model).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(defaults)) {
+          defaultsArgument = defaults;
+          Emit($"Using frame defaults for {model}: {defaults}");
+        }
+      } catch (Exception ex) {
+        // Defaults improve frame fidelity but must not make an otherwise usable simulator fail.
+        Emit($"Could not load frame defaults for {model}: {ex.Message}");
+      }
     }
 
-    var args =
-        $"--model {model} --home {home} -O{home} -s{speed} -I0 --serial0 tcp:0";
-    if (!string.IsNullOrEmpty(extra)) {
-      args += " " + extra;
+    if (opts.UseIdentityParameters) {
+      string identityPath = Path.Combine(workdir, "identity.parm");
+      await File.WriteAllTextAsync(identityPath, BuildIdentityParameters(opts.SystemId))
+          .ConfigureAwait(false);
+      defaultsArgument = string.IsNullOrWhiteSpace(defaultsArgument)
+          ? identityPath
+          : defaultsArgument + "," + identityPath;
     }
+
+    string args = BuildLaunchArguments(
+        model, home, speed, opts.Instance, defaultsArgument, extra,
+        opts.WipeEeprom, opts.SecondarySerialClientPort);
 
     var psi = new ProcessStartInfo {
       FileName = binary,
@@ -171,41 +320,57 @@ public class SitlLauncher {
     try {
       _rcSend?.Dispose();
       _rcSend = new UdpClient();
-      _rcSend.Connect(_host, _rcOverridePort);
+      _rcSend.Connect(_host, RcOverridePortForInstance(_instance));
     } catch (Exception ex) {
       Emit($"RC override socket unavailable: {ex.Message}");
       _rcSend = null;
     }
   }
 
-  public void SendRcInput() {
-    var send = _rcSend;
-    var cs = MissionPlannerAvalonia.AppState.comPort.MAV?.cs;
-    if (send == null || cs == null) {
-      return;
+  internal static bool TrySendRcInput(JoystickOutputSnapshot snapshot) {
+    SitlLauncher? launcher;
+    lock (_live) {
+      launcher = _primaryConnection;
     }
+    return launcher?.TrySendRcInput(JoystickControlPackets.BuildSitlDatagram(snapshot)) == true;
+  }
 
+  internal void SetAsPrimaryConnection(bool connected) {
+    lock (_live) {
+      if (connected) {
+        _primaryConnection = this;
+      } else if (ReferenceEquals(_primaryConnection, this)) {
+        _primaryConnection = null;
+      }
+    }
+  }
+
+  internal static void ClearPrimaryConnection() {
+    lock (_live) {
+      _primaryConnection = null;
+    }
+  }
+
+  private bool TrySendRcInput(byte[] packet) {
     try {
-      var buf = new byte[2 * 8];
-      void Put(int i, int v) =>
-          Array.ConstrainedCopy(BitConverter.GetBytes((ushort)v), 0, buf, i * 2, 2);
-      Put(0, cs.rcoverridech1);
-      Put(1, cs.rcoverridech2);
-      Put(2, cs.rcoverridech3);
-      Put(3, cs.rcoverridech4);
-      Put(4, cs.rcoverridech5);
-      Put(5, cs.rcoverridech6);
-      Put(6, cs.rcoverridech7);
-      Put(7, cs.rcoverridech8);
-      send.Send(buf, buf.Length);
-    } catch {
+      var send = _rcSend;
+      if (send == null || !IsRunning) {
+        return false;
+      }
 
+      send.Send(packet, packet.Length);
+      return true;
+    } catch {
+      return false;
     }
   }
 
   public void Stop() {
     lock (_live) {
       _live.Remove(this);
+      if (ReferenceEquals(_primaryConnection, this)) {
+        _primaryConnection = null;
+      }
     }
     try {
       _rcSend?.Dispose();
@@ -237,6 +402,188 @@ public class SitlLauncher {
     }
     return string.IsNullOrEmpty(model) ? "sitl" : model;
   }
+
+  private async Task<string?> EnsureDefaultParametersAsync(string model) {
+    Directory.CreateDirectory(CacheDir);
+    string vehicleInfoPath = Path.Combine(CacheDir, "vehicleinfo.py");
+    await RefreshCachedFileAsync(_vehicleInfoUrl, vehicleInfoPath).ConfigureAwait(false);
+    if (!File.Exists(vehicleInfoPath)) {
+      return null;
+    }
+
+    var relativePaths = ParseDefaultParameterPaths(
+        await File.ReadAllTextAsync(vehicleInfoPath).ConfigureAwait(false), model);
+    if (relativePaths.Count == 0) {
+      return null;
+    }
+
+    var localPaths = new System.Collections.Generic.List<string>();
+    foreach (string relativePath in relativePaths) {
+      string normalized = relativePath.Replace('\\', '/').TrimStart('/');
+      if (normalized.Split('/').Any(segment => segment == "..")) {
+        throw new InvalidDataException($"Unsafe SITL defaults path: {relativePath}");
+      }
+
+      string root = Path.Combine(CacheDir, "autotest");
+      string destination = Path.GetFullPath(Path.Combine(root,
+          normalized.Replace('/', Path.DirectorySeparatorChar)));
+      string rootedPrefix = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
+      if (!destination.StartsWith(rootedPrefix, StringComparison.Ordinal)) {
+        throw new InvalidDataException($"Unsafe SITL defaults path: {relativePath}");
+      }
+      Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+      var url = new Uri(new Uri(_autotestBaseUrl), normalized).ToString();
+      await RefreshCachedFileAsync(url, destination).ConfigureAwait(false);
+      if (!File.Exists(destination)) {
+        return null;
+      }
+      localPaths.Add(destination);
+    }
+    return string.Join(',', localPaths);
+  }
+
+  private async Task RefreshCachedFileAsync(string url, string destination) {
+    bool fresh = File.Exists(destination)
+                 && DateTime.UtcNow - File.GetLastWriteTimeUtc(destination) < TimeSpan.FromDays(1);
+    if (fresh) {
+      return;
+    }
+    try {
+      await DownloadAsync(url, destination).ConfigureAwait(false);
+    } catch when (File.Exists(destination)) {
+      Emit($"Using cached {Path.GetFileName(destination)} after refresh failed.");
+    }
+  }
+
+  internal static IReadOnlyList<string> ParseDefaultParameterPaths(string vehicleInfo, string model) {
+    if (string.IsNullOrWhiteSpace(vehicleInfo) || string.IsNullOrWhiteSpace(model)) {
+      return [];
+    }
+    try {
+      string json = StripPythonComments(ExtractFirstDictionary(vehicleInfo));
+      json = Regex.Replace(json, @"\bTrue\b", "true");
+      json = Regex.Replace(json, @"\bFalse\b", "false");
+      json = Regex.Replace(json, @"\bNone\b", "null");
+      using var doc = JsonDocument.Parse(json,
+          new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+      foreach (var vehicle in doc.RootElement.EnumerateObject()) {
+        if (!TryGetPropertyIgnoreCase(vehicle.Value, "frames", out JsonElement frames)) {
+          continue;
+        }
+        JsonElement frame = default;
+        bool found = false;
+        foreach (var candidate in frames.EnumerateObject()) {
+          if (string.Equals(candidate.Name, model, StringComparison.OrdinalIgnoreCase)) {
+            frame = candidate.Value;
+            found = true;
+            break;
+          }
+        }
+        if (!found || !TryGetPropertyIgnoreCase(
+                frame, "default_params_filename", out JsonElement defaults)) {
+          continue;
+        }
+        if (defaults.ValueKind == JsonValueKind.String
+            && defaults.GetString() is { Length: > 0 } single) {
+          return [single];
+        }
+        if (defaults.ValueKind == JsonValueKind.Array) {
+          return defaults.EnumerateArray()
+              .Where(value => value.ValueKind == JsonValueKind.String)
+              .Select(value => value.GetString())
+              .Where(value => !string.IsNullOrWhiteSpace(value))
+              .Select(value => value!)
+              .ToList();
+        }
+      }
+    } catch {
+
+    }
+    return [];
+  }
+
+  private static bool TryGetPropertyIgnoreCase(
+      JsonElement element, string name, out JsonElement value) {
+    if (element.ValueKind == JsonValueKind.Object) {
+      foreach (var property in element.EnumerateObject()) {
+        if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) {
+          value = property.Value;
+          return true;
+        }
+      }
+    }
+    value = default;
+    return false;
+  }
+
+  private static string ExtractFirstDictionary(string text) {
+    int start = text.IndexOf('{');
+    if (start < 0) {
+      throw new FormatException("vehicleinfo.py contains no dictionary");
+    }
+    int depth = 0;
+    char quote = '\0';
+    bool escape = false;
+    for (int index = start; index < text.Length; index++) {
+      char current = text[index];
+      if (quote != '\0') {
+        if (escape) {
+          escape = false;
+        } else if (current == '\\') {
+          escape = true;
+        } else if (current == quote) {
+          quote = '\0';
+        }
+        continue;
+      }
+      if (current is '\'' or '"') {
+        quote = current;
+      } else if (current == '{') {
+        depth++;
+      } else if (current == '}' && --depth == 0) {
+        return text.Substring(start, index - start + 1);
+      }
+    }
+    throw new FormatException("vehicleinfo.py contains an incomplete dictionary");
+  }
+
+  private static string StripPythonComments(string text) {
+    var result = new System.Text.StringBuilder(text.Length);
+    char quote = '\0';
+    bool escape = false;
+    for (int index = 0; index < text.Length; index++) {
+      char current = text[index];
+      if (quote != '\0') {
+        result.Append(current);
+        if (escape) {
+          escape = false;
+        } else if (current == '\\') {
+          escape = true;
+        } else if (current == quote) {
+          quote = '\0';
+        }
+        continue;
+      }
+      if (current is '\'' or '"') {
+        quote = current;
+        result.Append(current);
+      } else if (current == '#') {
+        while (index + 1 < text.Length && text[index + 1] is not '\r' and not '\n') {
+          index++;
+        }
+      } else {
+        result.Append(current);
+      }
+    }
+    return result.ToString();
+  }
+
+  private static bool ContainsCommandLineOption(string arguments, string option) =>
+      Regex.IsMatch(arguments ?? "", $@"(^|\s){Regex.Escape(option)}(?:\s|=|$)",
+          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+  private static string QuoteArgument(string value) =>
+      '"' + value.Replace("\"", "\\\"") + '"';
 
   private async Task<string?> EnsureBinaryAsync(string exeName, SitlChannel channel) {
     Directory.CreateDirectory(CacheDir);
@@ -405,7 +752,7 @@ public class SitlLauncher {
       }
       try {
         using var client = new TcpClient();
-        var connect = client.ConnectAsync(_host, _tcpPort);
+        var connect = client.ConnectAsync(_host, TcpPort);
         if (await Task.WhenAny(connect, Task.Delay(500)).ConfigureAwait(false) == connect &&
             client.Connected) {
           return true;

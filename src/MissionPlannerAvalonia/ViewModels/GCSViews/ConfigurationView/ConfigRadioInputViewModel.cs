@@ -140,12 +140,19 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
     WriteParam($"RC{ch}_REVERSED", reversed ? 1 : 0);
   }
 
-  [Obsolete]
-  private void WriteParam(string name, double value) {
+  private async void WriteParam(string name, double value) {
     if (_startup || !IsConnected || !Has(name)) {
       return;
     }
-    _ = Task.Run(() => _comPort.setParam(name, value));
+    try {
+      bool ok = await _comPort.setParamAsync(
+          _comPort.MAV.sysid, _comPort.MAV.compid, name, value);
+      if (!ok) {
+        Status = $"Failed to write {name}.";
+      }
+    } catch (Exception ex) {
+      Status = $"Failed to write {name}: {ex.Message}";
+    }
   }
 
   [RelayCommand]

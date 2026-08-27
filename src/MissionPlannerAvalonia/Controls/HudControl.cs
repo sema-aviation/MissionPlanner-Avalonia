@@ -11,7 +11,14 @@ namespace MissionPlannerAvalonia.Controls;
 public class HudControl : Control {
 
   public event Action<string>? IndicatorClicked;
+
+  /// <summary>
+  /// Allows extensions to draw an overlay after the built-in HUD has rendered.
+  /// </summary>
+  public event Action<HudControl, DrawingContext>? CustomPaint;
+
   private Rect _ekfRect, _vibeRect, _prearmRect;
+  private Point _contentOffset;
   public static readonly StyledProperty<double> RollProperty = AvaloniaProperty.Register<
       HudControl,
       double
@@ -60,12 +67,18 @@ public class HudControl : Control {
 
   public static readonly StyledProperty<bool> ShowIconsProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(ShowIcons), true);
+  public static readonly StyledProperty<bool> OverlayEnabledProperty =
+      AvaloniaProperty.Register<HudControl, bool>(nameof(OverlayEnabled), true);
   public static readonly StyledProperty<bool> RussianProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(Russian));
   public static readonly StyledProperty<int> BatteryCellsProperty =
       AvaloniaProperty.Register<HudControl, int>(nameof(BatteryCells));
   public static readonly StyledProperty<bool> GroundBrownProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(GroundBrown), false);
+  public static readonly StyledProperty<bool> SixteenByNineProperty =
+      AvaloniaProperty.Register<HudControl, bool>(nameof(SixteenByNine), false);
+  public static readonly StyledProperty<IImage?> VideoBackgroundProperty =
+      AvaloniaProperty.Register<HudControl, IImage?>(nameof(VideoBackground));
 
   public static readonly StyledProperty<bool> DisplayHeadingProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(DisplayHeading), true);
@@ -191,6 +204,10 @@ public class HudControl : Control {
     get => GetValue(ShowIconsProperty);
     set => SetValue(ShowIconsProperty, value);
   }
+  public bool OverlayEnabled {
+    get => GetValue(OverlayEnabledProperty);
+    set => SetValue(OverlayEnabledProperty, value);
+  }
   public bool Russian {
     get => GetValue(RussianProperty);
     set => SetValue(RussianProperty, value);
@@ -202,6 +219,14 @@ public class HudControl : Control {
   public bool GroundBrown {
     get => GetValue(GroundBrownProperty);
     set => SetValue(GroundBrownProperty, value);
+  }
+  public bool SixteenByNine {
+    get => GetValue(SixteenByNineProperty);
+    set => SetValue(SixteenByNineProperty, value);
+  }
+  public IImage? VideoBackground {
+    get => GetValue(VideoBackgroundProperty);
+    set => SetValue(VideoBackgroundProperty, value);
   }
   public bool DisplayHeading {
     get => GetValue(DisplayHeadingProperty);
@@ -458,10 +483,13 @@ public class HudControl : Control {
         ModeProperty,
         BatteryVoltageProperty,
         BatteryRemainingProperty,
+        OverlayEnabledProperty,
         ShowIconsProperty,
         RussianProperty,
         BatteryCellsProperty,
         GroundBrownProperty,
+        SixteenByNineProperty,
+        VideoBackgroundProperty,
         DisplayHeadingProperty,
         DisplaySpeedProperty,
         DisplayAltProperty,
@@ -509,6 +537,18 @@ public class HudControl : Control {
 
   private IBrush GroundFill() => GroundBrown ? _groundBrownBrush : _groundBrush;
 
+  internal void SnapToValues() {
+    _eRoll = Roll;
+    _ePitch = Pitch;
+    _eYaw = Yaw;
+    _eAlt = Alt;
+    _eAs = AirSpeed;
+    _eGs = GroundSpeed;
+    _eVs = VerticalSpeed;
+    _easeInit = true;
+    InvalidateVisual();
+  }
+
   public override void Render(DrawingContext context) {
     var b = Bounds;
     double w = b.Width,
@@ -518,6 +558,25 @@ public class HudControl : Control {
     }
 
     context.FillRectangle(Brushes.Black, new Rect(0, 0, w, h));
+    var viewport = HudLayout.Viewport(
+        new Size(w, h), SixteenByNine, VideoBackground != null);
+    _contentOffset = new Point(viewport.X, viewport.Y);
+    if (!OverlayEnabled) {
+      _ekfRect = _vibeRect = _prearmRect = default;
+      return;
+    }
+    using var contentClip = context.PushClip(viewport);
+    using var contentTransform = context.PushTransform(
+        Matrix.CreateTranslation(viewport.X, viewport.Y));
+    w = viewport.Width;
+    h = viewport.Height;
+    IImage? videoBackground = VideoBackground;
+    if (videoBackground != null) {
+      context.DrawImage(
+          videoBackground,
+          new Rect(0, 0, videoBackground.Size.Width, videoBackground.Size.Height),
+          new Rect(0, 0, w, h));
+    }
 
     double unit = Math.Min(w, h);
     double fontsize = Math.Clamp(unit / 28.0, 9, 30);
@@ -533,9 +592,11 @@ public class HudControl : Control {
     using (context.PushTransform(Matrix.CreateRotation(-rollRad))) {
       double big = Math.Max(w, h) * 2;
       double pitchoffset = _ePitch * perDeg;
-      context.FillRectangle(_skyBrush, new Rect(-big, -big, big * 2, big + pitchoffset));
-      context.FillRectangle(ground, new Rect(-big, pitchoffset, big * 2, big * 2 - pitchoffset));
-      context.DrawLine(_whitePen, new Point(-big, pitchoffset), new Point(big, pitchoffset));
+      if (videoBackground == null) {
+        context.FillRectangle(_skyBrush, new Rect(-big, -big, big * 2, big + pitchoffset));
+        context.FillRectangle(ground, new Rect(-big, pitchoffset, big * 2, big * 2 - pitchoffset));
+        context.DrawLine(_whitePen, new Point(-big, pitchoffset), new Point(big, pitchoffset));
+      }
 
       if (DisplayRollPitch) {
         for (int a = -90; a <= 90; a += 5) {
@@ -703,6 +764,8 @@ public class HudControl : Control {
     if (lowVoltage && blink) {
       DrawTextCenter(context, "LOW VOLTAGE", cx, ay, fontsize + 8, Brushes.Red);
     }
+
+    CustomPaint?.Invoke(this, context);
   }
 
   private void DrawHeadingTape(DrawingContext ctx, double w, double headH, double fontsize,
@@ -974,7 +1037,8 @@ public class HudControl : Control {
 
   protected override void OnPointerPressed(PointerPressedEventArgs e) {
     base.OnPointerPressed(e);
-    var p = e.GetPosition(this);
+    var raw = e.GetPosition(this);
+    var p = new Point(raw.X - _contentOffset.X, raw.Y - _contentOffset.Y);
     string? which = _ekfRect.Contains(p) ? "ekf"
         : _vibeRect.Contains(p) ? "vibe"
         : _prearmRect.Contains(p) ? "prearm"
@@ -983,5 +1047,26 @@ public class HudControl : Control {
       IndicatorClicked?.Invoke(which);
       e.Handled = true;
     }
+  }
+}
+
+internal static class HudLayout {
+  internal static Rect Viewport(Size available, bool sixteenByNine, bool hasVideoBackground) =>
+      hasVideoBackground
+          ? new Rect(0, 0, available.Width, available.Height)
+          : AspectViewport(available, sixteenByNine);
+
+  internal static Rect AspectViewport(Size available, bool sixteenByNine) {
+    if (available.Width <= 0 || available.Height <= 0) {
+      return default;
+    }
+    double aspect = sixteenByNine ? 16.0 / 9.0 : 4.0 / 3.0;
+    double width = Math.Min(available.Width, available.Height * aspect);
+    double height = Math.Min(available.Height, available.Width / aspect);
+    return new Rect(
+        (available.Width - width) / 2,
+        (available.Height - height) / 2,
+        width,
+        height);
   }
 }

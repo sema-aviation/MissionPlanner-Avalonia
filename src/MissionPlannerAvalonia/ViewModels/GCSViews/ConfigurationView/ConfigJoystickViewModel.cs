@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -26,8 +27,13 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
   private const int _maxAxis = 16;
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
+  private readonly JoystickControlService _control = AppState.JoystickControl;
   private readonly DispatcherTimer _timer;
+  private readonly SemaphoreSlim _detectionGate = new(1, 1);
   private JoystickBase? _joystick;
+  private LinuxJoydevJoystick? _rangeCalibrationJoystick;
+  private CancellationTokenSource? _detectCts;
+  private string? _lastPumpError;
 
   public ObservableCollection<string> Devices { get; } = new();
   public ObservableCollection<JoyAxisRow> Axes { get; } = new();
@@ -55,26 +61,55 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
   private string _loadedConfig = "Loaded config: (default xml)";
 
   [ObservableProperty]
-  private string _status =
-      "Select a joystick and map each RC channel to an axis. DirectInput only enumerates devices on Windows.";
+  private string _status = InitialStatus();
+
+  [ObservableProperty]
+  private string _rawInput = "Raw input appears here after the joystick is enabled.";
+
+  [ObservableProperty]
+  private bool _isDetecting;
+
+  [ObservableProperty]
+  private string _rangeCalibrationLabel = "Calibrate Range";
 
   public bool IsEnabled => _joystick != null && _joystick.enabled;
+  public bool IsRangeCalibrationSupported => OperatingSystem.IsLinux();
+  public int ValueMinimum => ManualControl ? -1000 : 1000;
+  public int ValueMaximum => ManualControl ? 1000 : 2000;
 
   public ConfigJoystickViewModel() {
+    _control.Stopped += OnJoystickStopped;
+    _control.SendError += OnJoystickSendError;
     RefreshDevices();
     LoadedConfig = "Loaded Config for " + _comPort.MAV.cs.firmware;
 
-    var temp = JoystickBase.Create(() => _comPort);
-    for (int a = 1; a <= _maxAxis; a++) {
-      var cfg = temp.getChannel(a);
-      Axes.Add(new JoyAxisRow(a) {
-        Axis = (cfg.axis).ToString(),
-        Expo = cfg.expo,
-        Reverse = cfg.reverse,
-      });
+    var source = _control.Active;
+    bool disposeSource = source == null;
+    source ??= JoystickProvider.Create(() => _comPort);
+    try {
+      for (int a = 1; a <= _maxAxis; a++) {
+        var cfg = source.getChannel(a);
+        Axes.Add(new JoyAxisRow(a) {
+          Axis = (cfg.axis).ToString(),
+          Expo = cfg.expo,
+          Reverse = cfg.reverse,
+        });
+      }
+    } finally {
+      if (disposeSource) {
+        source.Dispose();
+      }
     }
-    temp.Dispose();
 
+    if (_control.Active is { } active) {
+      _joystick = active;
+      SelectedDevice = active.name;
+      Elevons = active.elevons;
+      ManualControl = active.manual_control;
+      EnableLabel = "Disable";
+      Status = "Joystick enabled: " + active.name + CalibrationStatus(active);
+      BuildButtonRows();
+    }
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
     _timer.Start();
@@ -83,9 +118,12 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
   [RelayCommand]
   private void RefreshDevices() {
     var selected = SelectedDevice;
+    if (string.IsNullOrEmpty(selected)) {
+      selected = Settings.Instance["joystick_name"] ?? "";
+    }
     Devices.Clear();
     try {
-      foreach (var d in JoystickBase.getDevices()) {
+      foreach (var d in JoystickProvider.GetDevices()) {
         Devices.Add(d);
       }
     } catch (Exception ex) {
@@ -98,13 +136,47 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
     } else if (Devices.Count > 0) {
       SelectedDevice = Devices[0];
     } else {
-      Status = "No joysticks detected (DirectInput finds devices on Windows only).";
+      Status = NoDevicesStatus();
     }
+  }
+
+  private static string InitialStatus() {
+    if (OperatingSystem.IsLinux()) {
+      return "Select a joystick and map each RC channel to an axis. This system uses the kernel joydev interface.";
+    }
+    if (OperatingSystem.IsWindows()) {
+      return "Select a joystick and map each RC channel to an axis. This system uses DirectInput.";
+    }
+    if (OperatingSystem.IsMacOS()) {
+      return "Select a joystick and map each RC channel to an axis. This system uses the native IOKit HID interface.";
+    }
+    return "Select a joystick and map each RC channel to an axis. A native joystick backend is not yet available on this platform.";
+  }
+
+  private static string NoDevicesStatus() {
+    if (OperatingSystem.IsLinux()) {
+      return "No joysticks detected under /dev/input/by-id (connect a joydev-compatible device).";
+    }
+    if (OperatingSystem.IsWindows()) {
+      return "No DirectInput joysticks detected.";
+    }
+    if (OperatingSystem.IsMacOS()) {
+      return "No IOKit HID joysticks or game controllers detected.";
+    }
+    return "Joystick input is not yet supported on this platform.";
   }
 
   [RelayCommand]
   private void ToggleEnable() {
+    if (_rangeCalibrationJoystick != null) {
+      Status = "Finish range calibration before enabling joystick control.";
+      return;
+    }
     if (_joystick == null || !_joystick.enabled) {
+      if (!JoystickProvider.IsSupported) {
+        Status = "Joystick input is not yet supported on this platform.";
+        return;
+      }
       if (string.IsNullOrEmpty(SelectedDevice)) {
         Status = "Please select a joystick.";
         return;
@@ -114,8 +186,14 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
         _joystick?.UnAcquireJoyStick();
       } catch {
       }
+      try {
+        _joystick?.Dispose();
+      } catch {
+      }
+      _joystick = null;
 
-      var joy = JoystickBase.Create(() => _comPort);
+      var joy = JoystickProvider.Create(() => _comPort);
+      joy.LostAction = () => Dispatcher.UIThread.Post(() => HandleJoystickLost(joy));
       ApplyConfigTo(joy);
       joy.elevons = Elevons;
       joy.manual_control = ManualControl;
@@ -129,18 +207,18 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
       joy.name = SelectedDevice;
       joy.enabled = true;
       _joystick = joy;
+      _control.Start(joy);
+
+      Settings.Instance["joystick_name"] = SelectedDevice;
 
       BuildButtonRows();
 
       EnableLabel = "Disable";
-      Status = "Joystick enabled: " + SelectedDevice;
+      Status = "Joystick enabled: " + SelectedDevice + CalibrationStatus(joy);
+      RawInput = "Waiting for joystick input…";
     } else {
-      _joystick.enabled = false;
-      _joystick.clearRCOverride();
-      _joystick.Dispose();
-      _joystick = null;
-      EnableLabel = "Enable";
-      Status = "Joystick disabled.";
+      var joystick = _joystick;
+      _control.Stop(joystick, "Joystick disabled.");
     }
 
     OnPropertyChanged(nameof(IsEnabled));
@@ -148,6 +226,10 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
 
   [RelayCommand]
   private void Save() {
+    if (_rangeCalibrationJoystick != null) {
+      Status = "Finish range calibration before saving the channel configuration.";
+      return;
+    }
     if (_joystick == null) {
       Status = "Please enable a joystick before saving.";
       return;
@@ -156,6 +238,81 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
     ApplyConfigTo(_joystick);
     _joystick.saveconfig();
     Status = "Joystick configuration saved.";
+  }
+
+  [RelayCommand]
+  private void ToggleRangeCalibration() {
+    if (!OperatingSystem.IsLinux()) {
+      Status = "Joystick range calibration is handled by the operating-system driver on this platform.";
+      return;
+    }
+    if (_comPort.MAV.cs.armed) {
+      Status = "Disarm the vehicle before calibrating joystick ranges.";
+      return;
+    }
+
+    if (_rangeCalibrationJoystick == null) {
+      if (string.IsNullOrEmpty(SelectedDevice)) {
+        Status = "Select a joystick before calibrating its range.";
+        return;
+      }
+
+      var calibration = new LinuxJoydevJoystick(() => _comPort) {
+        LostAction = () => { },
+      };
+      ApplyConfigTo(calibration);
+      calibration.manual_control = ManualControl;
+      if (!calibration.AcquireJoystick(SelectedDevice)) {
+        calibration.Dispose();
+        Status = "Unable to open the joystick for range calibration.";
+        return;
+      }
+
+      calibration.BeginRangeCalibration();
+      _rangeCalibrationJoystick = calibration;
+      RangeCalibrationLabel = "Finish Calibration";
+      if (_joystick is { enabled: true } active) {
+        _control.Stop(active, "Joystick control paused for safe range calibration.");
+      }
+      Status = "Control output is paused. Move every required stick and dial to both endpoints, " +
+               "then return throttle low and the other sticks to centre before clicking Finish Calibration.";
+      return;
+    }
+
+    var result = _rangeCalibrationJoystick.FinishRangeCalibration();
+    DisposeRangeCalibration();
+    RangeCalibrationLabel = "Calibrate Range";
+    Status = result.CalibratedAxes > 0
+        ? $"Joystick range calibration saved for {result.CalibratedAxes} axes. " +
+          "The endpoints now map monotonically to the full output range; enable joystick control again."
+        : "No full axis movements were detected. Start calibration and move each required axis to both endpoints.";
+  }
+
+  [RelayCommand]
+  private void ResetRangeCalibration() {
+    if (!OperatingSystem.IsLinux()) {
+      Status = "Joystick range calibration is handled by the operating-system driver on this platform.";
+      return;
+    }
+    if (string.IsNullOrEmpty(SelectedDevice)) {
+      Status = "Select a joystick before resetting its range calibration.";
+      return;
+    }
+    if (_comPort.MAV.cs.armed) {
+      Status = "Disarm the vehicle before resetting joystick ranges.";
+      return;
+    }
+
+    if (_rangeCalibrationJoystick != null) {
+      _rangeCalibrationJoystick.ClearRangeCalibration();
+      DisposeRangeCalibration();
+    } else if (_joystick is LinuxJoydevJoystick linux && _joystick.enabled) {
+      linux.ClearRangeCalibration();
+    } else {
+      JoydevCalibrationStore.Clear(SelectedDevice);
+    }
+    RangeCalibrationLabel = "Calibrate Range";
+    Status = "Joystick range calibration reset; the native joydev range is active.";
   }
 
   [RelayCommand]
@@ -244,7 +401,7 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
     }
 
     try {
-      var temp = JoystickBase.Create(() => _comPort);
+      using var temp = JoystickProvider.Create(() => _comPort);
       temp.ImportConfig(path);
       temp.loadconfig();
       for (int a = 1; a <= _maxAxis && a - 1 < Axes.Count; a++) {
@@ -254,7 +411,6 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
         Axes[rowidx].Expo = cfg.expo;
         Axes[rowidx].Reverse = cfg.reverse;
       }
-      temp.Dispose();
       LoadedConfig = "Loaded config: " + System.IO.Path.GetFileName(path);
       Status = "Imported. Re-enable the joystick for changes to take effect.";
     } catch (Exception ex) {
@@ -267,12 +423,52 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
     if (row == null || string.IsNullOrEmpty(SelectedDevice)) {
       return;
     }
+    if (!JoystickProvider.IsSupported) {
+      Status = "Joystick input is not yet supported on this platform.";
+      return;
+    }
+    if (!await _detectionGate.WaitAsync(0)) {
+      Status = "Another joystick detection is already running.";
+      return;
+    }
 
-    Status = "Move the axis you want assigned to RC " + row.ChannelNo + "...";
-    var axis = await Task.Run(() => JoystickBase.getMovingAxis(SelectedDevice, 16000));
-    row.Axis = axis.ToString();
-    ApplyAxisToJoystick(row);
-    Status = "RC " + row.ChannelNo + " mapped to " + row.Axis;
+    JoystickBase? detector = null;
+    var cts = new CancellationTokenSource();
+    _detectCts = cts;
+    IsDetecting = true;
+    try {
+      Status = "Opening joystick for axis detection…";
+      detector = JoystickProvider.Create(() => _comPort);
+      if (!await Task.Run(() => detector.AcquireJoystick(SelectedDevice), cts.Token)) {
+        Status = "Could not open the selected joystick for detection.";
+        return;
+      }
+
+      var baseline = detector.GetCurrentState();
+      Status = "Move the axis you want assigned to RC " + row.ChannelNo + "...";
+      var axis = await JoystickDetector.WaitForAxisAsync(detector, baseline, 8000,
+          TimeSpan.FromSeconds(10), cts.Token);
+      if (axis == joystickaxis.None) {
+        Status = "No joystick axis movement was detected.";
+        return;
+      }
+
+      row.Axis = axis.ToString();
+      ApplyAxisToJoystick(row);
+      Status = "RC " + row.ChannelNo + " mapped to " + row.Axis;
+    } catch (OperationCanceledException) {
+      Status = "Joystick axis detection cancelled.";
+    } catch (Exception ex) {
+      Status = "Joystick axis detection failed: " + ex.Message;
+    } finally {
+      detector?.Dispose();
+      if (ReferenceEquals(_detectCts, cts)) {
+        _detectCts = null;
+      }
+      cts.Dispose();
+      IsDetecting = false;
+      _detectionGate.Release();
+    }
   }
 
   [RelayCommand]
@@ -280,12 +476,52 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
     if (row == null || string.IsNullOrEmpty(SelectedDevice)) {
       return;
     }
+    if (!JoystickProvider.IsSupported) {
+      Status = "Joystick input is not yet supported on this platform.";
+      return;
+    }
+    if (!await _detectionGate.WaitAsync(0)) {
+      Status = "Another joystick detection is already running.";
+      return;
+    }
 
-    Status = "Press the button you want assigned...";
-    var no = await Task.Run(() => JoystickBase.getPressedButton(SelectedDevice));
-    row.ButtonNo = no;
-    ApplyButtonToJoystick(row);
-    Status = "Button assigned: " + no;
+    JoystickBase? detector = null;
+    var cts = new CancellationTokenSource();
+    _detectCts = cts;
+    IsDetecting = true;
+    try {
+      Status = "Opening joystick for button detection…";
+      detector = JoystickProvider.Create(() => _comPort);
+      if (!await Task.Run(() => detector.AcquireJoystick(SelectedDevice), cts.Token)) {
+        Status = "Could not open the selected joystick for detection.";
+        return;
+      }
+
+      var baseline = detector.GetCurrentState().GetButtons();
+      Status = "Press the button you want assigned…";
+      int no = await JoystickDetector.WaitForButtonAsync(detector, baseline,
+          TimeSpan.FromSeconds(10), cts.Token);
+      if (no < 0) {
+        Status = "No joystick button press was detected.";
+        return;
+      }
+
+      row.ButtonNo = no;
+      ApplyButtonToJoystick(row);
+      Status = "Button assigned: " + no;
+    } catch (OperationCanceledException) {
+      Status = "Joystick button detection cancelled.";
+    } catch (Exception ex) {
+      Status = "Joystick button detection failed: " + ex.Message;
+    } finally {
+      detector?.Dispose();
+      if (ReferenceEquals(_detectCts, cts)) {
+        _detectCts = null;
+      }
+      cts.Dispose();
+      IsDetecting = false;
+      _detectionGate.Release();
+    }
   }
 
   private void ApplyConfigTo(JoystickBase joy) {
@@ -345,24 +581,100 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
   }
 
   private void Pump() {
-    if (_joystick == null || !_joystick.enabled) {
+    JoystickBase? input = _rangeCalibrationJoystick ?? _joystick;
+    if (input == null || (_rangeCalibrationJoystick == null && !input.enabled)) {
+      return;
+    }
+    if (!input.IsJoystickValid()) {
+      if (ReferenceEquals(input, _rangeCalibrationJoystick)) {
+        DisposeRangeCalibration();
+        RangeCalibrationLabel = "Calibrate Range";
+        Status = "Joystick disconnected during range calibration.";
+        RawInput = "Joystick disconnected.";
+      } else {
+        HandleJoystickLost(input);
+      }
       return;
     }
 
-    _joystick.elevons = Elevons;
-    _joystick.manual_control = ManualControl;
+    input.elevons = Elevons;
+    input.manual_control = ManualControl;
 
     try {
+      var state = input.GetCurrentState();
+      RawInput = JoystickDetector.Describe(state, input.getNumButtons());
       foreach (var row in Axes) {
-        row.Value = _joystick.getValueForChannel(row.ChannelNo);
+        row.Value = input.getValueForChannel(row.ChannelNo);
       }
 
       foreach (var row in Buttons) {
-        row.Pressed = _joystick.isButtonPressed(row.Index);
+        row.Pressed = input.isButtonPressed(row.Index);
       }
-    } catch {
+      _lastPumpError = null;
+    } catch (Exception ex) {
+      if (!string.Equals(_lastPumpError, ex.Message, StringComparison.Ordinal)) {
+        _lastPumpError = ex.Message;
+        Status = "Joystick read failed: " + ex.Message;
+      }
     }
   }
+
+  private void HandleJoystickLost(JoystickBase joystick) {
+    if (!ReferenceEquals(_joystick, joystick)) {
+      return;
+    }
+    _control.Stop(joystick,
+        "Joystick disconnected. Reconnect it, refresh the list, and enable it again.");
+  }
+
+  private void OnJoystickStopped(JoystickBase joystick, string reason) {
+    void Update() {
+      if (!ReferenceEquals(_joystick, joystick)) {
+        return;
+      }
+      _joystick = null;
+      EnableLabel = "Enable";
+      if (_rangeCalibrationJoystick == null) {
+        RangeCalibrationLabel = "Calibrate Range";
+        RawInput = reason.StartsWith("Joystick disconnected", StringComparison.Ordinal)
+            ? "Joystick disconnected."
+            : "Raw input appears here after the joystick is enabled.";
+        Status = reason;
+      }
+      OnPropertyChanged(nameof(IsEnabled));
+    }
+
+    if (Dispatcher.UIThread.CheckAccess()) {
+      Update();
+    } else {
+      Dispatcher.UIThread.Post(Update);
+    }
+  }
+
+  private void OnJoystickSendError(string message) =>
+      Dispatcher.UIThread.Post(() => Status = message);
+
+  partial void OnManualControlChanged(bool value) {
+    OnPropertyChanged(nameof(ValueMinimum));
+    OnPropertyChanged(nameof(ValueMaximum));
+    foreach (var row in Axes) {
+      row.Value = value ? 0 : 1500;
+    }
+  }
+
+  partial void OnSelectedDeviceChanged(string value) {
+    _detectCts?.Cancel();
+    if (_rangeCalibrationJoystick != null) {
+      DisposeRangeCalibration();
+      RangeCalibrationLabel = "Calibrate Range";
+      Status = "Joystick range calibration cancelled because the selected device changed.";
+    }
+  }
+
+  private static string CalibrationStatus(JoystickBase joystick) =>
+      joystick is LinuxJoydevJoystick { CalibratedAxisCount: > 0 } linux
+          ? $"; range calibration loaded for {linux.CalibratedAxisCount} axes."
+          : ".";
 
   private static joystickaxis ParseAxis(string value) {
     if (Enum.TryParse(value, out joystickaxis axis)) {
@@ -571,13 +883,23 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
 
   public void Dispose() {
     _timer.Stop();
-    try {
-      _joystick?.UnAcquireJoyStick();
-    } catch {
-    }
-
-    _joystick?.Dispose();
+    _detectCts?.Cancel();
+    _control.Stopped -= OnJoystickStopped;
+    _control.SendError -= OnJoystickSendError;
+    DisposeRangeCalibration();
+    // The global service owns an enabled joystick. Closing the setup page must not stop control;
+    // Mission Planner keeps joystick output active while the operator returns to Flight Data.
     _joystick = null;
+  }
+
+  private void DisposeRangeCalibration() {
+    var calibration = _rangeCalibrationJoystick;
+    _rangeCalibrationJoystick = null;
+    if (calibration == null) {
+      return;
+    }
+    calibration.CancelRangeCalibration();
+    calibration.Dispose();
   }
 }
 
@@ -600,7 +922,7 @@ public partial class JoyAxisRow : ObservableObject {
   private bool _reverse;
 
   [ObservableProperty]
-  private int _value;
+  private int _value = 1500;
 }
 
 public partial class JoyButtonRow : ObservableObject {

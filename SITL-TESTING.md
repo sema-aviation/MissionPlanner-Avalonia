@@ -13,12 +13,13 @@ There are two ways to get a SITL, depending on the OS.
 
 ---
 
-## A. Windows — built-in SITL (your friend's machine, easiest)
+## A. Windows / Linux — built-in SITL (easiest)
 
 The app can download and launch ArduPilot SITL itself.
 
-1. Install & launch the release: unzip `MissionPlannerAvalonia-2026.6.4-win-x64.zip`, run
-   `MissionPlannerAvalonia.exe`. (If SmartScreen warns: *More info → Run anyway* — it's unsigned.)
+1. Launch the unpacked release (`MissionPlannerAvalonia.exe` on Windows or
+   `./MissionPlannerAvalonia` on Linux). If Windows SmartScreen warns, use
+   *More info → Run anyway*; the development build is unsigned.
 2. Click the **SIMULATION** tab in the top toolbar.
 3. Pick the vehicle: **Plane**, **Copter**, **Rover**, or **Heli**.
 4. **Model**: leave blank to use the vehicle default (fine for a first test).
@@ -36,9 +37,10 @@ quarantining the binary, or a busy port — Stop, retry, or pick a different cha
 
 ---
 
-## B. macOS / Linux — external SITL (this repo's host machine)
+## B. macOS, or an externally managed Linux SITL
 
-The built-in launcher has **no prebuilt binary on macOS**, so start SITL yourself and connect over UDP.
+The built-in launcher has **no prebuilt binary on macOS**. This method is also useful on Linux when
+you want to build a particular ArduPilot branch yourself; start SITL externally and connect over UDP.
 
 **Get SITL** (any one):
 - Linux / WSL2 / macOS with the ArduPilot dev env:
@@ -72,10 +74,24 @@ relies on them. Tick what behaves; report what doesn't.
 - [ ] FlightData HUD: attitude horizon, altitude, speed, heading move and look sane.
 - [ ] Mode shows correctly; arm/disarm from the GCS reflects in HUD (SITL, props irrelevant).
 - [ ] Map shows the vehicle at the home location; it moves when the vehicle moves.
+- [ ] FlightData → Quick has no permanent row/column controls. Right-click the Quick grid, choose
+  **Set View Count…**, change the layout, and verify the saved grid survives a restart.
 
 **Mission**
 - [ ] PLAN tab: draw a few waypoints, **Write** to vehicle, **Read** back — they match.
+- [ ] Survey (Grid): enable camera/speed/takeoff/finish options, accept, and inspect the generated
+  `DO_*` plus navigation commands before writing them.
 - [ ] Auto mode flies the mission in SITL.
+
+**Joystick**
+- [ ] Setup → Joystick: enable the device, map roll/pitch/throttle/yaw, and verify raw values move.
+- [ ] On Linux, if the raw endpoints do not reach `0..65535`, press **Calibrate Range**, move every
+  required axis to both endpoints, return throttle low and the other sticks to centre, then press
+  **Finish Calibration**. Control output is released while calibration is active; enable the
+  joystick again and verify the mapped numeric outputs now reach the configured RC limits
+  monotonically (normally about `1000..2000`).
+- [ ] Leave Setup: control remains active in Flight Data and moves SITL RC inputs at 20 Hz.
+- [ ] Press **Disable Joystick** in Flight Data: control stops and all RC overrides are released.
 
 **Config pages reworked in this release (the point of the validation)**
 - [ ] **Radio Calibration**: bars move with SITL RC; reverse checkboxes write `RCn_REVERSED`.
@@ -85,6 +101,19 @@ relies on them. Tick what behaves; report what doesn't.
 - [ ] **Serial Ports / ADSB**: OPTIONS bitmask flyouts toggle the right bits.
 - [ ] **Full Parameter List**: edit one param, write, refresh — value persisted.
 - [ ] **Antenna Tracker** page only enables on ArduTracker firmware (expected: disabled otherwise).
+
+**Developer tools**
+- [ ] Press **Ctrl+F**: Setup opens directly on **Developer Tools**; Ctrl+I/G/L open MAVLink
+  Inspector, NMEA Output and DataFlash Spectrogram without closing the current connection.
+- [ ] Setup → Advanced → **Mission Command List**: add a temporary vendor command (for example ID
+  `60000`), save it, and verify its name and P1-P7 labels appear immediately in Flight Planner.
+- [ ] Tools → **Cursor-on-Target / TAK Output**: start UDP Client or TAK Multicast output and verify
+  a CoT 2.0 event is emitted for the connected SITL system at the selected interval.
+- [ ] Tools → **Tlog Convert / Extract**: export a recorded tlog to CSV/text and extract parameters;
+  for a log containing a mission download/upload, verify the QGC WPL mission opens in Flight Planner.
+- [ ] Keep SITL disarmed while checking QNH, recovery parameter restore, MAVFTP download, reboot or
+  calibration-recovery actions. Do not exercise bootloader/DFU actions unless testing disposable
+  controller hardware specifically for that purpose.
 
 **Stability**
 - [ ] Switch between all six top tabs repeatedly — no crash, no frozen telemetry.

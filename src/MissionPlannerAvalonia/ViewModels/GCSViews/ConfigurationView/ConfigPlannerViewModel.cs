@@ -3,16 +3,18 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MissionPlanner;
 using MissionPlanner.Utilities;
+using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-// ponytail: unportable controls (DirectShow video, joystick setup, audio vario, theme editor, Windows map-cache dir, spoken-phrase InputBox prompts) are marked inline below.
-public partial class ConfigPlannerViewModel : ViewModelBase {
+// Remaining upstream-only controls and their platform impact are tracked in docs/PORT_STATUS.md.
+public partial class ConfigPlannerViewModel : ViewModelBase, System.IDisposable {
   private const string _defaultMapIconDesc =
       "{alt}{altunit} {airspeed}{speedunit} id:{sysid} Sats:{satcount} HDOP:{gpshdop} Volts:{battery_voltage}";
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _loading;
+  private bool _enablingFlightCommandShortcuts;
 
   public ObservableCollection<string> DistUnitsOptions { get; } = new() { "Meters", "Feet" };
   public ObservableCollection<string> SpeedUnitsOptions { get; } =
@@ -56,6 +58,9 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   private string _layout = "Advanced";
 
   [ObservableProperty]
+  private bool _layoutSelectorVisible = true;
+
+  [ObservableProperty]
   private string _language = "English (United States)";
 
   [ObservableProperty]
@@ -68,7 +73,17 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   private string _severity = "Warning";
 
   [ObservableProperty]
+  [NotifyPropertyChangedFor(nameof(MapCacheNote))]
   private string _mapCache = "ServerAndCache";
+
+  public string MapCacheNote => MapTileSourceFactory.ParseAccessMode(MapCache) switch {
+    MapTileAccessMode.ServerOnly =>
+        "Tiles are downloaded from the selected provider and are not written to disk.",
+    MapTileAccessMode.CacheOnly =>
+        "Offline mode: only tiles already stored in the local cache are shown; no tile network requests are made.",
+    _ =>
+        "Downloaded tiles are stored in the local cache and reused when the network is unavailable.",
+  };
 
   [ObservableProperty]
   private string _secondaryDisplayStyle = "Normal";
@@ -84,6 +99,15 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   private bool _enableSpeech;
 
   public bool SpeechSubOptionsVisible => EnableSpeech;
+
+  [ObservableProperty]
+  private string _varioButtonText = "Start Vario";
+
+  [ObservableProperty]
+  private string _varioStatus = "vario stopped";
+
+  [ObservableProperty]
+  private string _speechStatus = MissionPlannerAvalonia.Services.Speech.LastStatus;
 
   [ObservableProperty]
   private bool _speechArmedOnly;
@@ -111,6 +135,9 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   [ObservableProperty]
   private bool _enableHudOverlay = true;
+
+  [ObservableProperty]
+  private bool _enableFlightCommandShortcuts;
 
   [ObservableProperty]
   private bool _loadWaypointsOnConnect;
@@ -152,10 +179,27 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   private bool _passwordProtect;
 
   [ObservableProperty]
-  private bool _showAirports;
+  private bool _showAirports = true;
 
   [ObservableProperty]
+  [NotifyPropertyChangedFor(nameof(AdsbSettingsVisible))]
   private bool _enableAdsb;
+
+  [ObservableProperty]
+  [NotifyPropertyChangedFor(nameof(AdsbTcpPortVisible))]
+  private string _adsbServer = ExternalAdsbOptions.DefaultServer;
+
+  [ObservableProperty]
+  private int _adsbPort = ExternalAdsbOptions.DefaultPort;
+
+  [ObservableProperty]
+  private string _adsbStatus = "external ADS-B disabled";
+
+  public bool AdsbSettingsVisible => EnableAdsb;
+
+  public bool AdsbTcpPortVisible => !System.Uri.TryCreate(
+      ExternalAdsbOptions.NormalizeServer(AdsbServer), System.UriKind.Absolute, out var uri)
+      || (uri.Scheme != System.Uri.UriSchemeHttp && uri.Scheme != System.Uri.UriSchemeHttps);
 
   [ObservableProperty]
   private bool _noRcReceiver;
@@ -168,6 +212,9 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   [ObservableProperty]
   private bool _showNoFly;
+
+  [ObservableProperty]
+  private bool _showHongKongNoFly;
 
   [ObservableProperty]
   private bool _paramsBg;
@@ -207,6 +254,10 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   public ConfigPlannerViewModel() {
     Load();
+    AudioVario.StateChanged += OnVarioStateChanged;
+    DisplayViewService.Changed += OnDisplayViewChanged;
+    MissionPlannerAvalonia.Services.Speech.StatusChanged += HandleSpeechStatusChanged;
+    RefreshVarioState();
   }
 
   private void Load() {
@@ -217,7 +268,8 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     AltUnits = s["altunits"] ?? AltUnits;
     SpeedUnits = s["speedunits"] ?? SpeedUnits;
     Theme = MissionPlannerAvalonia.Services.ThemeService.Current;
-    Layout = s["displayview"] ?? Layout;
+    Layout = DisplayViewService.Current.displayName.ToString();
+    LayoutSelectorVisible = DisplayViewService.Current.displayPlannerLayout;
     Language = s["language"] ?? Language;
     SpeechLevel = s["speechlevel"] ?? SpeechLevel;
 
@@ -226,7 +278,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
       Severity = SeverityOptions[sev];
     }
 
-    MapCache = s["mapCache"] ?? MapCache;
+    MapCache = MapTileSourceFactory.NormalizeAccessMode(s["mapCache"]);
     SecondaryDisplayStyle = s.GetString("GMapMarkerBase_InactiveDisplayStyle", SecondaryDisplayStyle);
     OsdColor = s["hudcolor"] ?? OsdColor;
     LogDir = s.LogDir;
@@ -242,6 +294,8 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     SpeechLowSpeed = s.GetBoolean("speechlowspeedenabled", SpeechLowSpeed);
 
     EnableHudOverlay = s.GetBoolean("CHK_hudshow", EnableHudOverlay);
+    EnableFlightCommandShortcuts = s.GetBoolean(
+        FlightCommandShortcuts.EnabledSettingKey, EnableFlightCommandShortcuts);
     LoadWaypointsOnConnect = s.GetBoolean("loadwpsonconnect", LoadWaypointsOnConnect);
     DisplayInFlightData = s.GetBoolean("CHK_disttohomeflightdata", DisplayInFlightData);
     MapFollowPlane = s.GetBoolean("CHK_maprotation", MapFollowPlane);
@@ -258,11 +312,14 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     BetaUpdates = s.GetBoolean("beta_updates", BetaUpdates);
     PasswordProtect = s.GetBoolean("password_protect", PasswordProtect);
     ShowAirports = s.GetBoolean("showairports", ShowAirports);
+    AdsbServer = s.GetString("adsbserver", ExternalAdsbOptions.DefaultServer);
+    AdsbPort = s.GetInt32("adsbport", ExternalAdsbOptions.DefaultPort);
     EnableAdsb = s.GetBoolean("enableadsb", EnableAdsb);
     NoRcReceiver = s.GetBoolean("norcreceiver", NoRcReceiver);
     ShowTfr = s.GetBoolean("showtfr", ShowTfr);
     AutoParamCommit = s.GetBoolean("autoParamCommit", AutoParamCommit);
     ShowNoFly = s.GetBoolean("ShowNoFly", ShowNoFly);
+    ShowHongKongNoFly = s.GetBoolean("hknfzforceshow", ShowHongKongNoFly);
     ParamsBg = s.GetBoolean("Params_BG", ParamsBg);
     SlowMachine = s.GetBoolean("SlowMachine", SlowMachine);
     GdiPlus = s.GetBoolean("CHK_GDIPlus", GdiPlus);
@@ -276,25 +333,73 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
     TrackLength = s.GetInt32("NUM_tracklength", TrackLength);
     LineLength = s.GetInt32("GMapMarkerBase_Length", LineLength);
-    GcsId = s.GetInt32("gcsid", MAVLinkInterface.gcssysid);
+    GcsId = s.ContainsKey("gcsid")
+        ? s.GetInt32("gcsid", MAVLinkInterface.gcssysid)
+        : s.GetInt32("GCS_sysid", MAVLinkInterface.gcssysid);
 
     _loading = false;
   }
 
   [RelayCommand]
-  private void RerequestParams() {
+  private async System.Threading.Tasks.Task ToggleVario() {
+    if (AudioVario.IsRunning) {
+      await System.Threading.Tasks.Task.Run(AudioVario.Stop);
+    } else {
+      await System.Threading.Tasks.Task.Run(AudioVario.Start);
+    }
+    RefreshVarioState();
+  }
+
+  private void OnVarioStateChanged(object? sender, System.EventArgs e) =>
+      Avalonia.Threading.Dispatcher.UIThread.Post(RefreshVarioState);
+
+  private void RefreshVarioState() {
+    VarioButtonText = AudioVario.IsRunning ? "Stop Vario" : "Start Vario";
+    VarioStatus = AudioVario.Status;
+  }
+
+  private void OnDisplayViewChanged(object? sender, System.EventArgs e) =>
+      Avalonia.Threading.Dispatcher.UIThread.Post(() => {
+        _loading = true;
+        Layout = DisplayViewService.Current.displayName.ToString();
+        LayoutSelectorVisible = DisplayViewService.Current.displayPlannerLayout;
+        _loading = false;
+      });
+
+  public void Dispose() {
+    AudioVario.StateChanged -= OnVarioStateChanged;
+    DisplayViewService.Changed -= OnDisplayViewChanged;
+    MissionPlannerAvalonia.Services.Speech.StatusChanged -= HandleSpeechStatusChanged;
+  }
+
+  private void HandleSpeechStatusChanged(string status) =>
+      Avalonia.Threading.Dispatcher.UIThread.Post(() => SpeechStatus = status);
+
+  [RelayCommand]
+  private void TestSpeech() {
+    if (!EnableSpeech) {
+      SpeechStatus = "Enable Speech before running the test.";
+      return;
+    }
+    MissionPlannerAvalonia.Services.Speech.Speak("Проверка звука Mission Planner");
+    SpeechStatus = MissionPlannerAvalonia.Services.Speech.LastStatus;
+  }
+
+  [RelayCommand]
+  private async System.Threading.Tasks.Task RerequestParams() {
     if (_comPort.BaseStream?.IsOpen != true) {
       return;
     }
 
     try {
-      _comPort.getParamList();
+      await AppState.ParameterLoads.LoadLatestAsync(
+          _comPort.MAV.sysid, _comPort.MAV.compid);
+      AppState.RaiseConnectionChanged();
     } catch {
 
     }
   }
 
-  // ponytail: BUT_Joystick/themecustom/Vario/logdirbrowse/mapCacheDir + DirectShow video combos have no cross-platform equivalent wired up yet and are omitted.
   partial void OnDistUnitsChanged(string value) {
     if (_loading) return;
     Settings.Instance["distunits"] = value;
@@ -320,7 +425,9 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   partial void OnLayoutChanged(string value) {
     if (_loading) return;
-    Settings.Instance["displayview"] = value;
+    if (System.Enum.TryParse(value, ignoreCase: true, out DisplayNames name)) {
+      DisplayViewService.SetPreset(name);
+    }
   }
 
   partial void OnLanguageChanged(string value) {
@@ -343,7 +450,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   partial void OnMapCacheChanged(string value) {
     if (_loading) return;
-    Settings.Instance["mapCache"] = value;
+    MapTileSourceFactory.SetAccessMode(value);
   }
 
   partial void OnSecondaryDisplayStyleChanged(string value) {
@@ -366,6 +473,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnEnableSpeechChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechenable"] = value.ToString();
+    MissionPlannerAvalonia.Services.Speech.Enabled = value;
   }
 
   partial void OnSpeechArmedOnlyChanged(bool value) {
@@ -373,44 +481,170 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["speech_armed_only"] = value.ToString();
   }
 
+  private static async System.Threading.Tasks.Task PromptTemplate(
+      string key, string title, string fallback) {
+    var current = Settings.Instance[key] ?? fallback;
+    var text = await Services.Dialogs.InputBox(title, "What do you want it to say?", current);
+    if (!string.IsNullOrEmpty(text)) {
+      Settings.Instance[key] = text;
+    } else if (Settings.Instance[key] == null) {
+      Settings.Instance[key] = fallback;
+    }
+  }
+
+  private static async System.Threading.Tasks.Task PromptNumber(
+      string key, string title, string prompt, string fallback) {
+    var current = Settings.Instance[key] ?? fallback;
+    var text = await Services.Dialogs.InputBox(title, prompt, current);
+    if (!string.IsNullOrEmpty(text) &&
+        double.TryParse(text, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out _)) {
+      Settings.Instance[key] = text;
+    } else if (Settings.Instance[key] == null) {
+      Settings.Instance[key] = fallback;
+    }
+  }
+
   partial void OnSpeechWaypointChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechwaypointenabled"] = value.ToString();
+    if (value) {
+      _ = PromptTemplate("speechwaypoint", "Waypoint", "Heading to Waypoint {wpn}");
+    }
   }
 
   partial void OnSpeechModeChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechmodeenabled"] = value.ToString();
+    if (value) {
+      _ = PromptTemplate("speechmode", "Mode", "Mode changed to {mode}");
+    }
   }
 
   partial void OnSpeechCustomChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechcustomenabled"] = value.ToString();
+    if (value) {
+      _ = PromptTemplate("speechcustom", "Custom",
+          "Heading to Waypoint {wpn}, altitude is {alt}, Ground speed is {gsp} ");
+    }
   }
 
   partial void OnSpeechBatteryChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechbatteryenabled"] = value.ToString();
+    if (value) {
+      _ = ConfigureBatterySpeechAsync();
+    }
+  }
+
+  private static async System.Threading.Tasks.Task ConfigureBatterySpeechAsync() {
+    await PromptTemplate("speechbattery", "Battery",
+        "WARNING, Battery at {batv} Volt, {batp} percent");
+    await PromptNumber("speechbatteryvolt", "Battery Level",
+        "What Voltage do you want to warn at?", "9.6");
+    await PromptNumber("speechbatterypercent", "Battery Level",
+        "What percentage do you want to warn at?", "20");
   }
 
   partial void OnSpeechAltWarningChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechaltenabled"] = value.ToString();
+    if (value) {
+      _ = ConfigureAltSpeechAsync();
+    }
+  }
+
+  private static async System.Threading.Tasks.Task ConfigureAltSpeechAsync() {
+    await PromptTemplate("speechalt", "Altitude Warning", "WARNING, low altitude {alt}");
+    // Stored in raw metres (matching upstream); the prompt shows and accepts display units.
+    var storedMetres = Settings.Instance.GetFloat("speechaltheight", 2f / CurrentState.multiplieralt);
+    var current = (storedMetres * CurrentState.multiplieralt)
+        .ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+    var text = await Services.Dialogs.InputBox("Altitude Warning",
+        $"What altitude do you want to warn at ({CurrentState.AltUnit})?", current);
+    if (!string.IsNullOrEmpty(text) &&
+        double.TryParse(text, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var alt)) {
+      Settings.Instance["speechaltheight"] = (alt / CurrentState.multiplieralt)
+          .ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
   }
 
   partial void OnSpeechArmDisarmChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speecharmenabled"] = value.ToString();
+    if (value) {
+      _ = ConfigureArmSpeechAsync();
+    }
+  }
+
+  private static async System.Threading.Tasks.Task ConfigureArmSpeechAsync() {
+    await PromptTemplate("speecharm", "Arm", "Armed");
+    await PromptTemplate("speechdisarm", "Disarmed", "Disarmed");
   }
 
   partial void OnSpeechLowSpeedChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechlowspeedenabled"] = value.ToString();
+    if (value) {
+      _ = ConfigureLowSpeedSpeechAsync();
+    }
+  }
+
+  private static async System.Threading.Tasks.Task ConfigureLowSpeedSpeechAsync() {
+    await PromptTemplate("speechlowgroundspeed", "Ground Speed", "Low Ground Speed {gsp}");
+    await PromptNumber("speechlowgroundspeedtrigger", "Speed trigger",
+        "What speed do you want to warn at (m/s)?", "0");
+    await PromptTemplate("speechlowairspeed", "Air Speed", "Low Air Speed {asp}");
+    await PromptNumber("speechlowairspeedtrigger", "Speed trigger",
+        "What speed do you want to warn at (m/s)?", "0");
   }
 
   partial void OnEnableHudOverlayChanged(bool value) {
     if (_loading) return;
     Settings.Instance["CHK_hudshow"] = value.ToString();
+  }
+
+  partial void OnEnableFlightCommandShortcutsChanged(bool value) {
+    if (_loading) return;
+    if (!value) {
+      Settings.Instance[FlightCommandShortcuts.EnabledSettingKey] = false.ToString();
+      return;
+    }
+
+    // A checked box must never enable global vehicle commands before the reject-by-default
+    // warning has been explicitly accepted.
+    _loading = true;
+    EnableFlightCommandShortcuts = false;
+    _loading = false;
+    if (!_enablingFlightCommandShortcuts) {
+      _ = ConfirmEnableFlightCommandShortcutsAsync();
+    }
+  }
+
+  private async System.Threading.Tasks.Task ConfirmEnableFlightCommandShortcutsAsync() {
+    _enablingFlightCommandShortcuts = true;
+    try {
+      bool accepted = await Dialogs.ConfirmDangerous(
+          "Enable Flight Command Shortcuts",
+          "Enable the official Shortcuts-plugin commands globally?\n\n"
+          + "Alt+A AUTO; Alt+G LOITER; Alt+U ALT HOLD; Alt+S STABILIZE; Alt+H RTL; "
+          + "Alt+T TAKEOFF 2 m; Alt+L LAND; Alt+0 throttle channel 3 to 1000 us.\n\n"
+          + "Every use still requires a separate reject-by-default confirmation and fresh "
+          + "telemetry from the exact selected modem/vehicle. Takeoff, LAND and throttle "
+          + "override are blocked while disarmed.",
+          "Enable Shortcuts");
+      _loading = true;
+      try {
+        EnableFlightCommandShortcuts = accepted;
+        Settings.Instance[FlightCommandShortcuts.EnabledSettingKey] = accepted.ToString();
+      } finally {
+        _loading = false;
+      }
+    } finally {
+      _enablingFlightCommandShortcuts = false;
+    }
   }
 
   partial void OnLoadWaypointsOnConnectChanged(bool value) {
@@ -477,8 +711,21 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   partial void OnPasswordProtectChanged(bool value) {
     if (_loading) return;
+    _ = ApplyPasswordProtectAsync(value);
+  }
 
-    // ponytail: upstream also prompts for the password via InputBox; only the flag is stored here.
+  private async System.Threading.Tasks.Task ApplyPasswordProtectAsync(bool value) {
+    if (value) {
+      var pw = await Services.Dialogs.PasswordInputBox("Password Protect",
+          "Enter a new password for the Setup and Config screens");
+      if (string.IsNullOrEmpty(pw)) {
+        _loading = true;
+        PasswordProtect = false;
+        _loading = false;
+        return;
+      }
+      Password.EnterPassword(pw);
+    }
     Settings.Instance["password_protect"] = value.ToString();
   }
 
@@ -489,9 +736,34 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
   partial void OnEnableAdsbChanged(bool value) {
     if (_loading) return;
-
-    // ponytail: upstream prompts for the ADSB server/port via InputBox; only the flag is stored here.
     Settings.Instance["enableadsb"] = value.ToString();
+    _ = ApplyAdsbSettingsAsync();
+  }
+
+  partial void OnAdsbServerChanged(string value) {
+    if (_loading) return;
+    Settings.Instance["adsbserver"] = ExternalAdsbOptions.NormalizeServer(value);
+    if (EnableAdsb) {
+      _ = ApplyAdsbSettingsAsync();
+    }
+  }
+
+  partial void OnAdsbPortChanged(int value) {
+    if (_loading) return;
+    Settings.Instance["adsbport"] = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    if (EnableAdsb) {
+      _ = ApplyAdsbSettingsAsync();
+    }
+  }
+
+  private async System.Threading.Tasks.Task ApplyAdsbSettingsAsync() {
+    try {
+      AdsbStatus = EnableAdsb ? "starting external ADS-B…" : "external ADS-B disabled";
+      await AppState.Traffic.ConfigureExternalAsync(EnableAdsb, AdsbServer, AdsbPort);
+      AdsbStatus = AppState.Traffic.ExternalStatus;
+    } catch (System.Exception ex) {
+      AdsbStatus = $"external ADS-B error: {ex.Message}";
+    }
   }
 
   partial void OnNoRcReceiverChanged(bool value) {
@@ -512,8 +784,15 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnShowNoFlyChanged(bool value) {
     if (_loading) return;
     Settings.Instance["ShowNoFly"] = value.ToString();
+    Services.NoFlyOverlay.NotifyVisibilityChanged();
 
     if (value) MapFollowPlane = false;
+  }
+
+  partial void OnShowHongKongNoFlyChanged(bool value) {
+    if (_loading) return;
+    Settings.Instance["hknfzforceshow"] = value.ToString();
+    Services.NoFlyOverlay.NotifyVisibilityChanged();
   }
 
   partial void OnParamsBgChanged(bool value) {

@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using Avalonia;
 using Avalonia.Threading;
-using BruTile.Predefined;
-using BruTile.Web;
 using Mapsui;
 using Mapsui.Extensions;
 using Mapsui.Layers;
@@ -11,6 +11,8 @@ using Mapsui.Projections;
 using Mapsui.Styles;
 using Mapsui.Tiling.Layers;
 using Mapsui.UI.Avalonia;
+using MissionPlanner;
+using MissionPlannerAvalonia.Services;
 using NetTopologySuite.Geometries;
 
 namespace MissionPlannerAvalonia.Controls;
@@ -25,10 +27,13 @@ public class FlightPlannerMap : MapControl {
   private readonly WritableLayer _rings = new() { Name = "WpRings" };
   private readonly WritableLayer _waypoints = new() { Name = "Waypoints" };
   private readonly WritableLayer _selection = new() { Name = "Selection" };
-  private readonly WritableLayer _kml = new() { Name = "KmlTrack" };
+  private readonly WritableLayer _mapOverlay = new() { Name = "ImportedMapOverlay" };
+  private readonly WritableLayer _mapOverlayRaster = new() { Name = "ImportedMapRaster" };
   private readonly WritableLayer _vehicle = new() { Name = "Vehicle" };
   private readonly GridLayer _graticule = new("Graticule");
   private readonly DispatcherTimer _timer;
+  private readonly AirportOverlayController _airports;
+  private readonly PropagationOverlayController _propagation;
 
   private readonly
       List<(int Seq, double Lat, double Lng, ushort Cmd, double P1, double P2, double P3, double P4)>
@@ -36,12 +41,17 @@ public class FlightPlannerMap : MapControl {
   private double _wpRadius;
   private double _loiterRadius;
   private (double Lat, double Lng) _homeLatLng;
+  private double _homeAltitude;
   private readonly List<(MPoint Pt, int AfterSeq)> _midSegs = new();
   private string _renderMode = "Mission";
-  private ILayer _baseLayer;
+  private TileLayer _baseLayer;
+  private string _mapType = "GoogleSatelliteMap";
+  private string? _customTileUrl;
   private bool _graticuleOn;
   private bool _centered;
   private int _dragIndex = -1;
+  private bool _pressedOnWaypoint;
+  private readonly List<MPoint> _mapOverlayPoints = [];
 
   private readonly HashSet<int> _groupSet = new();
   private readonly Dictionary<int, (double Lat, double Lng)> _groupSnapshot = new();
@@ -74,7 +84,9 @@ public class FlightPlannerMap : MapControl {
     map.Layers.Add(_route);
     map.Layers.Add(_distLabels);
     map.Layers.Add(_midpoints);
-    map.Layers.Add(_kml);
+    map.Layers.Add(_mapOverlay);
+    // Upstream renders GroundOverlay as a marker after vector KML features.
+    map.Layers.Add(_mapOverlayRaster);
     map.Layers.Add(_home);
     map.Layers.Add(_rings);
     map.Layers.Add(_waypoints);
@@ -86,22 +98,43 @@ public class FlightPlannerMap : MapControl {
 
     map.Navigator.Limiter = new Mapsui.Limiting.ViewportLimiterKeepWithinExtent();
     Map = map;
+    _airports = new AirportOverlayController(this, alwaysShow: true);
+    _propagation = new PropagationOverlayController(this);
 
     MapPointerPressed += OnMapPointerPressed;
     MapPointerMoved += OnMapPointerMoved;
     MapPointerReleased += OnMapPointerReleased;
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
-    _timer.Tick += (_, _) => UpdateVehicle();
+    _timer.Tick += (_, _) => {
+      UpdateVehicle();
+      UpdatePropagation();
+      _airports.Update();
+    };
+  }
+
+  protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) {
+    base.OnAttachedToVisualTree(e);
+    MapTileSourceFactory.AccessModeChanged += OnTileAccessModeChanged;
+    _airports.Resume();
+    _propagation.Resume();
     _timer.Start();
+  }
+
+  protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) {
+    _timer.Stop();
+    _airports.Suspend();
+    _propagation.Suspend();
+    MapTileSourceFactory.AccessModeChanged -= OnTileAccessModeChanged;
+    base.OnDetachedFromVisualTree(e);
   }
 
   public void SetWaypoints(
       IReadOnlyList<(int Seq, double Lat, double Lng, ushort Cmd, double P1, double P2, double P3,
           double P4)> wps,
       double wpRadius, double loiterRadius) {
-    _wpRadius = wpRadius;
-    _loiterRadius = loiterRadius;
+    _wpRadius = RadiusInMeters(wpRadius, CurrentState.multiplierdist);
+    _loiterRadius = RadiusInMeters(loiterRadius, CurrentState.multiplierdist);
     _wps.Clear();
     foreach (var w in wps) {
       if (w.Lat == 0 && w.Lng == 0) {
@@ -121,8 +154,9 @@ public class FlightPlannerMap : MapControl {
     }
   }
 
-  public void SetHome(double lat, double lng) {
+  public void SetHome(double lat, double lng, double altitude = 0) {
     _homeLatLng = (lat, lng);
+    _homeAltitude = altitude;
     _home.Clear();
     if (lat != 0 || lng != 0) {
       var (x, y) = SphericalMercator.FromLonLat(lng, lat);
@@ -215,19 +249,21 @@ public class FlightPlannerMap : MapControl {
     RefreshGraphics();
   }
 
-  public void SetMapType(string type) => ReplaceBase(BuildTileLayer(type));
+  public void SetMapType(string type) {
+    _mapType = type;
+    _customTileUrl = null;
+    MapTileSourceFactory.SetMapType(type);
+    ReplaceBase(BuildTileLayer(type));
+  }
 
   public void SetCustomTileSource(string urlTemplate) {
     if (string.IsNullOrWhiteSpace(urlTemplate)) {
       return;
     }
 
-    var src = new HttpTileSource(
-        new GlobalSphericalMercator(),
-        urlTemplate,
-        name: "Custom",
-        attribution: new BruTile.Attribution("Custom"));
-    ReplaceBase(new TileLayer(src) { Name = "Custom" });
+    _mapType = "Custom";
+    _customTileUrl = urlTemplate;
+    ReplaceBase(MapTileSourceFactory.CreateLayer("Custom", urlTemplate));
   }
 
   private void ReplaceBase(TileLayer layer) {
@@ -238,16 +274,25 @@ public class FlightPlannerMap : MapControl {
     RefreshGraphics();
   }
 
-  public void ShowKmlTrack(IReadOnlyList<(double Lat, double Lng)> track) {
-    _kml.Clear();
-    var pts = new List<MPoint>(track.Count);
-    foreach (var (lat, lng) in track) {
-      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
-      pts.Add(new MPoint(x, y));
-    }
+  private void OnTileAccessModeChanged() {
+    Dispatcher.UIThread.Post(() => ReplaceBase(
+        _customTileUrl == null
+            ? BuildTileLayer(_mapType)
+            : MapTileSourceFactory.CreateLayer("Custom", _customTileUrl)));
+  }
 
-    AddPolyline(_kml, pts, new Color(0x00, 0xC8, 0xFF), 3);
-    _kml.DataHasChanged();
+  public void ShowKmlTrack(IReadOnlyList<(double Lat, double Lng)> track) {
+    ShowMapOverlay(new ImportedMapOverlay(
+        [new ImportedOverlayRoute("KML", track
+            .Select(point => new ImportedGeoPoint(point.Lat, point.Lng)).ToList(),
+            new ImportedMapColor(0x00, 0xC8, 0xFF))],
+        Array.Empty<ImportedOverlayMarker>()));
+  }
+
+  internal void ShowMapOverlay(ImportedMapOverlay overlay) {
+    _mapOverlayPoints.Clear();
+    _mapOverlayPoints.AddRange(ImportedMapOverlayRenderer.Populate(
+        _mapOverlay, _mapOverlayRaster, overlay));
     RefreshGraphics();
   }
 
@@ -292,12 +337,19 @@ public class FlightPlannerMap : MapControl {
         : rally ? new Color(0x40, 0xE0, 0x40)
         : new Color(0xFF, 0xCC, 0x00);
 
-    var line = new List<MPoint>(_wps.Count);
+    var routePoints = new List<MPoint>(_wps.Count);
+    var routeWaypoints = new List<
+        (int Seq, double Lat, double Lng, ushort Cmd, double P1, double P2, double P3, double P4)>(
+        _wps.Count);
     for (int i = 0; i < _wps.Count; i++) {
       var w = _wps[i];
       var (x, y) = SphericalMercator.FromLonLat(w.Lng, w.Lat);
       var pt = new MPoint(x, y);
-      line.Add(pt);
+      bool routeItem = fence || rally || MissionRoute.IsNavigation(w.Cmd);
+      if (routeItem) {
+        routePoints.Add(pt);
+        routeWaypoints.Add(w);
+      }
       var (radius, ringColor, ringFill) = RingFor(w.Cmd, w.P1, w.P2, w.P3);
       if (radius > 0) {
         _rings.Add(BuildRing(w.Lng, w.Lat, radius, ringColor, ringFill));
@@ -306,28 +358,31 @@ public class FlightPlannerMap : MapControl {
     }
 
     if (!rally) {
-      if (fence && line.Count >= 3) {
-        line.Add(line[0]);
-        AddPolyline(_route, line, markerColor, 3);
+      if (fence && routePoints.Count >= 3) {
+        routePoints.Add(routePoints[0]);
+        AddPolyline(_route, routePoints, markerColor, 3);
       } else {
-        AddRoute(line, markerColor, 4);
+        AddRoute(routePoints, routeWaypoints, markerColor, 4);
       }
-      AddDistanceLabels();
+      AddDistanceLabels(routeWaypoints);
     }
 
-    if (mission && line.Count > 2 && (_homeLatLng.Lat != 0 || _homeLatLng.Lng != 0)) {
+    if (mission && routePoints.Count > 2 && (_homeLatLng.Lat != 0 || _homeLatLng.Lng != 0)) {
       var (hx, hy) = SphericalMercator.FromLonLat(_homeLatLng.Lng, _homeLatLng.Lat);
       var hp = new MPoint(hx, hy);
-      double dLast = Haversine(_homeLatLng.Lat, _homeLatLng.Lng, _wps[^1].Lat, _wps[^1].Lng);
-      double dFirst = Haversine(_homeLatLng.Lat, _homeLatLng.Lng, _wps[0].Lat, _wps[0].Lng);
+      double dLast = Haversine(_homeLatLng.Lat, _homeLatLng.Lng,
+          routeWaypoints[^1].Lat, routeWaypoints[^1].Lng);
+      double dFirst = Haversine(_homeLatLng.Lat, _homeLatLng.Lng,
+          routeWaypoints[0].Lat, routeWaypoints[0].Lng);
       bool dash = dLast < 5000 && dFirst < 5000;
-      AddPolyline(_route, new[] { line[^1], hp, line[0] }, new Color(255, 255, 0), 2, dash);
+      AddPolyline(_route, new[] { routePoints[^1], hp, routePoints[0] },
+          new Color(255, 255, 0), 2, dash);
     }
 
-    if (mission && _wps.Count >= 2) {
-      for (int i = 0; i < _wps.Count - 1; i++) {
-        var a = _wps[i];
-        var b = _wps[i + 1];
+    if (mission && routeWaypoints.Count >= 2) {
+      for (int i = 0; i < routeWaypoints.Count - 1; i++) {
+        var a = routeWaypoints[i];
+        var b = routeWaypoints[i + 1];
         var (mx, my) = SphericalMercator.FromLonLat((a.Lng + b.Lng) / 2, (a.Lat + b.Lat) / 2);
         var mp = new MPoint(mx, my);
         _midSegs.Add((mp, a.Seq));
@@ -350,10 +405,11 @@ public class FlightPlannerMap : MapControl {
     RefreshGraphics();
   }
 
-  private void AddDistanceLabels() {
-    for (int i = 1; i < _wps.Count; i++) {
-      var a = _wps[i - 1];
-      var b = _wps[i];
+  private void AddDistanceLabels(IReadOnlyList<
+      (int Seq, double Lat, double Lng, ushort Cmd, double P1, double P2, double P3, double P4)> route) {
+    for (int i = 1; i < route.Count; i++) {
+      var a = route[i - 1];
+      var b = route[i];
       double d = Haversine(a.Lat, a.Lng, b.Lat, b.Lng);
       var (x, y) = SphericalMercator.FromLonLat((a.Lng + b.Lng) / 2, (a.Lat + b.Lat) / 2);
       var f = new PointFeature(new MPoint(x, y));
@@ -376,6 +432,11 @@ public class FlightPlannerMap : MapControl {
         * Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
     return r * 2 * Math.Atan2(Math.Sqrt(h), Math.Sqrt(1 - h));
   }
+
+  internal static double RadiusInMeters(double displayValue, double displayMultiplier) =>
+      displayValue / (double.IsFinite(displayMultiplier) && displayMultiplier > 0
+          ? displayMultiplier
+          : 1);
 
   private (double Radius, Color Color, Color? Fill) RingFor(ushort cmd, double p1, double p2,
       double p3) {
@@ -470,14 +531,16 @@ public class FlightPlannerMap : MapControl {
   }
 
   // ponytail: centripetal Catmull-Rom is a rendering stand-in for upstream Spline2 physics
-  private void AddRoute(IReadOnlyList<MPoint> pts, Color color, double widthPx) {
+  private void AddRoute(IReadOnlyList<MPoint> pts, IReadOnlyList<
+      (int Seq, double Lat, double Lng, ushort Cmd, double P1, double P2, double P3, double P4)> route,
+      Color color, double widthPx) {
     if (pts.Count < 2) {
       return;
     }
 
     var outc = new List<Coordinate> { new(pts[0].X, pts[0].Y) };
     for (int i = 0; i < pts.Count - 1; i++) {
-      bool spline = (MAVLink.MAV_CMD)_wps[i + 1].Cmd == MAVLink.MAV_CMD.SPLINE_WAYPOINT;
+      bool spline = (MAVLink.MAV_CMD)route[i + 1].Cmd == MAVLink.MAV_CMD.SPLINE_WAYPOINT;
       if (spline) {
         var p0 = pts[Math.Max(0, i - 1)];
         var p1 = pts[i];
@@ -510,19 +573,7 @@ public class FlightPlannerMap : MapControl {
   }
 
   private static TileLayer BuildTileLayer(string type) {
-    string url = type switch {
-      "GoogleSatelliteMap" => "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
-      "GoogleHybridMap" => "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
-      "OpenStreetMap" => "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-      _ =>
-          "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    };
-    var src = new HttpTileSource(
-        new GlobalSphericalMercator(),
-        url,
-        name: type,
-        attribution: new BruTile.Attribution(type));
-    return new TileLayer(src) { Name = type };
+    return MapTileSourceFactory.CreateMapLayer(type);
   }
 
   private void OnMapPointerPressed(object? sender, MapEventArgs e) {
@@ -530,6 +581,7 @@ public class FlightPlannerMap : MapControl {
     LastClickLatLng = (lat, lng);
     int idx = HitTest(e.ScreenPosition);
     if (idx >= 0) {
+      _pressedOnWaypoint = true;
 
       if (_groupSet.Count > 0 && _groupSet.Contains(idx)) {
         _groupDragging = true;
@@ -670,6 +722,7 @@ public class FlightPlannerMap : MapControl {
   protected override void OnPointerPressed(Avalonia.Input.PointerPressedEventArgs e) {
     _pressPoint = e.GetPosition(this);
     _didDrag = false;
+    _pressedOnWaypoint = false;
     _ctrlHeld = e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control);
     base.OnPointerPressed(e);
   }
@@ -678,6 +731,7 @@ public class FlightPlannerMap : MapControl {
     base.OnPointerReleased(e);
     if (e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left
         && _dragIndex < 0 && !_didDrag && !_ctrlHeld
+        && !_pressedOnWaypoint
         && Distance(e.GetPosition(this), _pressPoint) < _hitThresholdPx) {
 
       int after = HitTestMidpoint(e.GetPosition(this));
@@ -687,6 +741,7 @@ public class FlightPlannerMap : MapControl {
         MapClicked?.Invoke(LastClickLatLng.Lat, LastClickLatLng.Lng);
       }
     }
+    _pressedOnWaypoint = false;
   }
 
   private static double Distance(Avalonia.Point a, Avalonia.Point b) {
@@ -748,6 +803,22 @@ public class FlightPlannerMap : MapControl {
     }
   }
 
+  private void UpdatePropagation() {
+    var cs = AppState.comPort.MAV?.cs;
+    double multiplier = CurrentState.multiplieralt;
+    double altitudeAmsl = cs == null
+        ? 0
+        : multiplier == 0 ? cs.altasl : cs.altasl / multiplier;
+    var drone = cs == null
+        ? default
+        : new PropagationPoint(cs.lat, cs.lng, altitudeAmsl);
+    _propagation.Update(new PropagationMapState(
+        new PropagationPoint(_homeLatLng.Lat, _homeLatLng.Lng, _homeAltitude),
+        drone,
+        altitudeAmsl,
+        cs?.battery_kmleft ?? double.NaN));
+  }
+
   public void ZoomToHome() {
     if (_homeLatLng.Lat == 0 && _homeLatLng.Lng == 0) {
       return;
@@ -786,9 +857,68 @@ public class FlightPlannerMap : MapControl {
     Map.Navigator.ZoomToBox(new MRect(minX - padX, minY - padY, maxX + padX, maxY + padY));
   }
 
+  internal void ZoomToMapOverlay() => ZoomToPoints(_mapOverlayPoints);
+
+  private void ZoomToPoints(IReadOnlyList<MPoint> points) {
+    if (points.Count == 0) {
+      return;
+    }
+    double minX = points.Min(point => point.X);
+    double minY = points.Min(point => point.Y);
+    double maxX = points.Max(point => point.X);
+    double maxY = points.Max(point => point.Y);
+    if (maxX - minX < 1 && maxY - minY < 1) {
+      Map.Navigator.CenterOnAndZoomTo(points[0],
+          156543.03392804097 / Math.Pow(2, 17));
+      return;
+    }
+    double padX = Math.Max((maxX - minX) * 0.1, 1);
+    double padY = Math.Max((maxY - minY) * 0.1, 1);
+    Map.Navigator.ZoomToBox(new MRect(
+        minX - padX, minY - padY, maxX + padX, maxY + padY));
+  }
+
   public void RotateBy(double deg) => Map.Navigator.RotateTo(Map.Navigator.Viewport.Rotation + deg);
 
   public void ResetRotation() => Map.Navigator.RotateTo(0);
+
+  public double Rotation => Map.Navigator.Viewport.Rotation;
+
+  public int CurrentZoomLevel => (int)Math.Round(
+      Math.Log(156543.03392804097 / Map.Navigator.Viewport.Resolution, 2));
+
+  public BruTile.Extent VisibleTileExtent {
+    get {
+      MRect extent = Map.Navigator.Viewport.ToExtent();
+      return new BruTile.Extent(extent.MinX, extent.MinY, extent.MaxX, extent.MaxY);
+    }
+  }
+
+  internal bool TryGetVisibleTerrainBounds(out TerrainBounds bounds) {
+    MRect extent = Map.Navigator.Viewport.ToExtent();
+    (double west, double south) = SphericalMercator.ToLonLat(extent.MinX, extent.MinY);
+    (double east, double north) = SphericalMercator.ToLonLat(extent.MaxX, extent.MaxY);
+    south = Math.Clamp(south, -90, 90);
+    north = Math.Clamp(north, -90, 90);
+    west = Math.Clamp(west, -180, 180);
+    east = Math.Clamp(east, -180, 180);
+    bounds = new TerrainBounds(south, west, north, east);
+    return double.IsFinite(south)
+        && double.IsFinite(west)
+        && double.IsFinite(north)
+        && double.IsFinite(east)
+        && south < north
+        && west < east;
+  }
+
+  public void RotateTo(double degrees) => Map.Navigator.RotateTo((degrees % 360 + 360) % 360);
+
+  public void CenterOnAndZoom(double lat, double lng, double level) {
+    var (x, y) = SphericalMercator.FromLonLat(lng, lat);
+    Map.Navigator.CenterOnAndZoomTo(
+        new MPoint(x, y), 156543.03392804097 / Math.Pow(2, Math.Clamp(level, 1, 21)));
+    _centered = true;
+  }
 
   public void SetZoomLevel(double level) =>
       Map.Navigator.ZoomTo(156543.03392804097 / Math.Pow(2, level));

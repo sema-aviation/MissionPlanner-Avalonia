@@ -37,7 +37,9 @@
         <TextBlock Grid.Row="2" Grid.Column="0" Classes="lbl" Text="Theme / Layout" />
         <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="8">
           <ComboBox Classes="md" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding Theme}" />
-          <ComboBox Classes="md" ItemsSource="{Binding LayoutOptions}" SelectedItem="{Binding Layout}" />
+          <Button Name="ThemeEditorBtn" Content="Edit Custom…" />
+          <ComboBox Classes="md" ItemsSource="{Binding LayoutOptions}" SelectedItem="{Binding Layout}"
+                    IsVisible="{Binding LayoutSelectorVisible}" />
         </StackPanel>
 
         <TextBlock Grid.Row="3" Grid.Column="0" Classes="lbl" Text="HUD / OSD" />
@@ -55,7 +57,11 @@
       <StackPanel Orientation="Horizontal" Spacing="10">
         <CheckBox Content="Enable Speech" IsChecked="{Binding EnableSpeech, Mode=TwoWay}" />
         <ComboBox Classes="md" ItemsSource="{Binding SpeechOptions}" SelectedItem="{Binding SpeechLevel}" />
+        <Button Name="SpeechTest" Content="Test Speech" Command="{Binding TestSpeechCommand}" />
+        <Button Name="VarioToggle" Content="{Binding VarioButtonText}" Command="{Binding ToggleVarioCommand}" />
+        <TextBlock Classes="lbl" Text="{Binding VarioStatus}" VerticalAlignment="Center" />
       </StackPanel>
+      <TextBlock Name="SpeechBackendStatus" Classes="lbl" Text="{Binding SpeechStatus}" TextWrapping="Wrap" />
       <WrapPanel IsVisible="{Binding SpeechSubOptionsVisible}">
         <CheckBox Content="Armed Only" IsChecked="{Binding SpeechArmedOnly, Mode=TwoWay}" Margin="0,0,14,0" />
         <CheckBox Content="Waypoint" IsChecked="{Binding SpeechWaypoint, Mode=TwoWay}" Margin="0,0,14,0" />
@@ -66,6 +72,13 @@
         <CheckBox Content="Arm/Disarm" IsChecked="{Binding SpeechArmDisarm, Mode=TwoWay}" Margin="0,0,14,0" />
         <CheckBox Content="Low Speed" IsChecked="{Binding SpeechLowSpeed, Mode=TwoWay}" Margin="0,0,14,0" />
       </WrapPanel>
+
+      <TextBlock Classes="grp" Text="Flight Command Shortcuts" />
+      <CheckBox Name="FlightCommandShortcutsToggle"
+                Content="Enable global Alt-key flight commands (official Shortcuts plugin)"
+                IsChecked="{Binding EnableFlightCommandShortcuts, Mode=TwoWay}" />
+      <TextBlock Name="FlightCommandShortcutsLegend" Classes="lbl" TextWrapping="Wrap"
+                 Text="Alt+A AUTO · Alt+G LOITER · Alt+U ALT HOLD · Alt+S STABILIZE · Alt+H RTL · Alt+T TAKEOFF 2 m · Alt+L LAND · Alt+0 throttle channel 3 = 1000 us. Enabling and every command require explicit confirmation; stale telemetry, read-only links, disarmed hazardous actions and target changes are rejected." />
 
       <TextBlock Classes="grp" Text="Waypoints / Connect" />
       <WrapPanel>
@@ -138,28 +151,58 @@
           <ComboBox Classes="md" ItemsSource="{Binding MapCacheOptions}" SelectedItem="{Binding MapCache}" />
         </c:FormField>
       </StackPanel>
-      <WrapPanel Margin="0,6,0,0">
-        <CheckBox Content="Show Airports" IsChecked="{Binding ShowAirports, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Show No-Fly Zones" IsChecked="{Binding ShowNoFly, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Show TFR" IsChecked="{Binding ShowTfr, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Enable ADSB" IsChecked="{Binding EnableAdsb, Mode=TwoWay}" Margin="0,0,12,0" />
-      </WrapPanel>
+      <TextBlock Classes="lbl"
+                 Text="{Binding MapCacheNote}"
+                 TextWrapping="Wrap" />
+      <StackPanel Margin="0,6,0,0" Spacing="6">
+        <WrapPanel>
+          <CheckBox Content="Show Airports" IsChecked="{Binding ShowAirports, Mode=TwoWay}" Margin="0,0,12,0" />
+          <CheckBox Content="Show No-Fly Zones" IsChecked="{Binding ShowNoFly, Mode=TwoWay}" Margin="0,0,12,0" />
+          <CheckBox Content="Hong Kong eSUA zones (network opt-in)"
+                    IsChecked="{Binding ShowHongKongNoFly, Mode=TwoWay}"
+                    ToolTip.Tip="Downloads the official Hong Kong Civil Aviation Department eSUA no-fly feed only when Show No-Fly Zones is enabled. The response is cached for 12 hours."
+                    Margin="0,0,12,0" />
+          <CheckBox Content="Show TFR" IsChecked="{Binding ShowTfr, Mode=TwoWay}" Margin="0,0,12,0" />
+          <CheckBox Content="Enable external ADS-B receiver" IsChecked="{Binding EnableAdsb, Mode=TwoWay}"
+                    ToolTip.Tip="Receive dump1090/RTL1090 or an ADS-B HTTP API; MAVLink ADS-B/AIS remains visible independently"
+                    Margin="0,0,12,0" />
+        </WrapPanel>
+        <Grid ColumnDefinitions="Auto,*,Auto,110" ColumnSpacing="8"
+              IsVisible="{Binding AdsbSettingsVisible}">
+          <TextBlock Grid.Column="0" Classes="lbl" Text="ADS-B server" />
+          <TextBox Grid.Column="1" MinWidth="300" Text="{Binding AdsbServer, Mode=TwoWay}"
+                   Watermark="https://api.adsb.lol or receiver hostname" />
+          <TextBlock Grid.Column="2" Classes="lbl" Text="TCP port"
+                     IsVisible="{Binding AdsbTcpPortVisible}" />
+          <NumericUpDown Grid.Column="3" Minimum="1" Maximum="65535" FormatString="0"
+                         Value="{Binding AdsbPort, Mode=TwoWay}"
+                         IsVisible="{Binding AdsbTcpPortVisible}" />
+        </Grid>
+        <TextBlock Classes="lbl" IsVisible="{Binding AdsbSettingsVisible}"
+                   Text="{Binding AdsbStatus}" TextWrapping="Wrap" />
+      </StackPanel>
 
       <TextBlock Classes="grp" Text="Logs" />
-      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
         <TextBlock Grid.Column="0" Classes="lbl" Text="Log Directory" />
         <TextBox Grid.Column="1" HorizontalAlignment="Stretch" MinWidth="420" Text="{Binding LogDir, Mode=TwoWay}" />
+        <Button Grid.Column="2" Name="LogDirBrowse" Content="Browse…" />
       </Grid>
 
       <TextBlock Classes="grp" Text="Advanced" />
       <WrapPanel>
-        <CheckBox Content="Beta Updates" IsChecked="{Binding BetaUpdates, Mode=TwoWay}" Margin="0,0,12,0" />
+        <CheckBox Content="Beta Updates" IsChecked="{Binding BetaUpdates, Mode=TwoWay}"
+                  ToolTip.Tip="Use signed GitHub prereleases for startup and manual update checks"
+                  Margin="0,0,12,0" />
         <CheckBox Content="Password Protect" IsChecked="{Binding PasswordProtect, Mode=TwoWay}" Margin="0,0,12,0" />
         <CheckBox Content="Auto Param Commit" IsChecked="{Binding AutoParamCommit, Mode=TwoWay}" Margin="0,0,12,0" />
         <CheckBox Content="Params Background Load" IsChecked="{Binding ParamsBg, Mode=TwoWay}" Margin="0,0,12,0" />
         <CheckBox Content="Slow Machine" IsChecked="{Binding SlowMachine, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Use GDI+ (restart)" IsChecked="{Binding GdiPlus, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Analytics Opt-Out" IsChecked="{Binding AnalyticsOptOut, Mode=TwoWay}" Margin="0,0,12,0" />
+        <CheckBox Content="Use GDI+ (WinForms only)" IsChecked="{Binding GdiPlus, Mode=TwoWay}"
+                  IsEnabled="False" ToolTip.Tip="Avalonia uses Skia on every supported platform"
+                  Margin="0,0,12,0" />
+        <TextBlock Text="Analytics: disabled" Classes="lbl" VerticalAlignment="Center"
+                   ToolTip.Tip="This port does not collect or transmit analytics" Margin="0,0,12,0" />
       </WrapPanel>
     </StackPanel>
   </ScrollViewer>

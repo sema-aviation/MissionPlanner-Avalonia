@@ -5,20 +5,39 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Xml;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using MissionPlanner.Grid;
 using MissionPlanner.Utilities;
+using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels;
+
+internal sealed record SurveyGridPreviewState(
+    IReadOnlyList<PointLatLngAlt> Boundary,
+    IReadOnlyList<PointLatLngAlt> Grid,
+    PointLatLngAlt Home,
+    bool Corridor,
+    bool ShowBoundary,
+    bool ShowGrid,
+    bool ShowMarkers,
+    bool ShowInternals,
+    bool ShowFootprints,
+    double Angle,
+    bool CameraFacingForward,
+    bool HoldHeading,
+    double Heading,
+    double HorizontalFovDegrees,
+    double VerticalFovDegrees);
 
 public partial class GridUIViewModel : ViewModelBase {
   private const double _rad2Deg = 180 / Math.PI;
 
-  private readonly List<PointLatLngAlt> _polygon;
+  private List<PointLatLngAlt> _polygon;
   private readonly PointLatLngAlt _home;
+  private readonly Func<PointLatLngAlt, double?> _elevationProvider;
 
-  private readonly Dictionary<string, CameraInfo> _cameras = new();
+  private readonly Dictionary<string, SurveyCameraProfile> _cameras = new();
   private readonly bool _loading = true;
   private bool _suppressRecalc;
 
@@ -27,19 +46,49 @@ public partial class GridUIViewModel : ViewModelBase {
     nameof(GrndResText), nameof(DistBetweenLinesText), nameof(FootprintText), nameof(TurnRadText),
     nameof(PhotoCount), nameof(StripCount), nameof(WaypointCount), nameof(FlightTimeText),
     nameof(PhotoEveryText), nameof(MinShutterText), nameof(FovH), nameof(FovV), nameof(CmPixel),
-    nameof(Result),
+    nameof(Result), nameof(UseSpeed), nameof(TriggerMode), nameof(StopTriggerAtStripEnds),
+    nameof(AddTakeoff), nameof(TakeoffAltitude), nameof(FinishAction),
+    nameof(UseSplineWaypoints), nameof(HoldHeading), nameof(Heading), nameof(WaypointDelay),
+    nameof(ServoNumber), nameof(ServoPwm), nameof(ServoRepeatSeconds),
+    nameof(ServoLowPwm), nameof(ServoHighPwm), nameof(GroundElevationText),
+    nameof(IsPointStart), nameof(BoundaryPointCount),
+  };
+
+  private static readonly HashSet<string> _previewDisplayProps = new() {
+    nameof(ShowBoundary), nameof(ShowGrid), nameof(ShowMarkers),
+    nameof(ShowInternals), nameof(ShowFootprints),
   };
 
   public List<PointLatLngAlt> Result { get; private set; } = new();
 
-  public event Action<List<PointLatLngAlt>>? GridAccepted;
+  public event Action<SurveyMissionPlan>? GridAccepted;
+
+  public event Action<IReadOnlyList<PointLatLngAlt>>? BoundaryAccepted;
 
   public event Action? CloseRequested;
+
+  internal event Action<SurveyGridPreviewState, bool>? PreviewChanged;
 
   public ObservableCollection<string> Cameras { get; } = new();
 
   public ObservableCollection<string> StartPositions { get; } =
       new(Enum.GetNames(typeof(Grid.StartPosition)));
+
+  public ObservableCollection<string> TriggerModes { get; } =
+      new(new[] {
+        SurveyMissionBuilder.TriggerNone,
+        SurveyMissionBuilder.TriggerDistance,
+        SurveyMissionBuilder.TriggerDigicam,
+        SurveyMissionBuilder.TriggerRepeatServo,
+        SurveyMissionBuilder.TriggerSetServo,
+      });
+
+  public ObservableCollection<string> FinishActions { get; } =
+      new(new[] {
+        SurveyMissionBuilder.FinishNone,
+        SurveyMissionBuilder.FinishRtl,
+        SurveyMissionBuilder.FinishLand,
+      });
 
   [ObservableProperty]
   private double _altitude = 100;
@@ -49,6 +98,54 @@ public partial class GridUIViewModel : ViewModelBase {
 
   [ObservableProperty]
   private double _flyingSpeed = 5;
+
+  [ObservableProperty]
+  private bool _useSpeed;
+
+  [ObservableProperty]
+  private string _triggerMode = SurveyMissionBuilder.TriggerNone;
+
+  [ObservableProperty]
+  private bool _stopTriggerAtStripEnds;
+
+  [ObservableProperty]
+  private bool _addTakeoff;
+
+  [ObservableProperty]
+  private double _takeoffAltitude = 30;
+
+  [ObservableProperty]
+  private string _finishAction = SurveyMissionBuilder.FinishNone;
+
+  [ObservableProperty]
+  private bool _useSplineWaypoints;
+
+  [ObservableProperty]
+  private bool _holdHeading;
+
+  [ObservableProperty]
+  private double _heading;
+
+  [ObservableProperty]
+  private double _waypointDelay;
+
+  [ObservableProperty]
+  private int _servoNumber = 9;
+
+  [ObservableProperty]
+  private int _servoPwm = 1900;
+
+  [ObservableProperty]
+  private double _servoRepeatSeconds = 1;
+
+  [ObservableProperty]
+  private int _servoLowPwm = 1100;
+
+  [ObservableProperty]
+  private int _servoHighPwm = 1900;
+
+  [ObservableProperty]
+  private int _splitCount = 1;
 
   [ObservableProperty]
   private string _selectedCamera = "";
@@ -99,6 +196,12 @@ public partial class GridUIViewModel : ViewModelBase {
   private double _minLaneSeparation;
 
   [ObservableProperty]
+  private bool _optimizeForDistance;
+
+  [ObservableProperty]
+  private int _startPointNumber = 1;
+
+  [ObservableProperty]
   private int _clockwiseLaps = 1;
 
   [ObservableProperty]
@@ -132,19 +235,19 @@ public partial class GridUIViewModel : ViewModelBase {
   private string _cmPixel = "";
 
   [ObservableProperty]
-  private bool _showMarkers = true;
-
-  [ObservableProperty]
   private bool _showFootprints;
 
   [ObservableProperty]
   private bool _showInternals;
 
   [ObservableProperty]
+  private bool _showBoundary = true;
+
+  [ObservableProperty]
   private bool _showGrid = true;
 
   [ObservableProperty]
-  private bool _showBoundary = true;
+  private bool _showMarkers = true;
 
   [ObservableProperty]
   private string _areaText = "";
@@ -168,6 +271,9 @@ public partial class GridUIViewModel : ViewModelBase {
   private string _turnRadText = "";
 
   [ObservableProperty]
+  private string _groundElevationText = "Unavailable";
+
+  [ObservableProperty]
   private int _photoCount;
 
   [ObservableProperty]
@@ -188,15 +294,23 @@ public partial class GridUIViewModel : ViewModelBase {
   [ObservableProperty]
   private string _status = "";
 
+  public bool IsPointStart => string.Equals(StartFrom, Grid.StartPosition.Point.ToString(),
+      StringComparison.Ordinal);
+
+  public int BoundaryPointCount => _polygon.Count;
+
   public GridUIViewModel() : this(new List<PointLatLngAlt>(), PointLatLngAlt.Zero) {
   }
 
-  public GridUIViewModel(List<PointLatLngAlt> polygon, PointLatLngAlt home) {
+  public GridUIViewModel(List<PointLatLngAlt> polygon, PointLatLngAlt home,
+      Func<PointLatLngAlt, double?>? elevationProvider = null) {
     _polygon = polygon ?? new List<PointLatLngAlt>();
     _home = home ?? PointLatLngAlt.Zero;
+    _elevationProvider = elevationProvider ?? GetElevation;
 
     LoadCameras();
     LoadSettings();
+    ApplyCamera();
 
     if (Angle == 0) {
       Angle = (GetAngleOfLongestSide(_polygon) + 360) % 360;
@@ -212,19 +326,36 @@ public partial class GridUIViewModel : ViewModelBase {
       return;
     }
 
+    if (_previewDisplayProps.Contains(e.PropertyName)) {
+      PublishPreview(fit: false);
+      return;
+    }
+
     if (!_outputProps.Contains(e.PropertyName)) {
       if (e.PropertyName == nameof(SelectedCamera)) {
         ApplyCamera();
       }
 
-      Recalc();
+      Recalc(fitPreview: e.PropertyName != nameof(Angle));
     }
   }
 
+  partial void OnStartFromChanged(string value) => OnPropertyChanged(nameof(IsPointStart));
+
   [RelayCommand]
   private void Accept() {
-    GridAccepted?.Invoke(new List<PointLatLngAlt>(Result));
-    CloseRequested?.Invoke();
+    try {
+      var options = new SurveyMissionOptions(UseSpeed, FlyingSpeed, TriggerMode, Spacing,
+          StopTriggerAtStripEnds, AddTakeoff, TakeoffAltitude, FinishAction,
+          UseSplineWaypoints, HoldHeading, Heading, WaypointDelay, ServoNumber, ServoPwm,
+          ServoRepeatSeconds, ServoLowPwm, ServoHighPwm, SplitCount, ReadRestoreSpeed());
+      GridAccepted?.Invoke(SurveyMissionBuilder.Build(Result, _home, options));
+      BoundaryAccepted?.Invoke(_polygon.Select(point => new PointLatLngAlt(point)).ToArray());
+      SaveCameraFov();
+      CloseRequested?.Invoke();
+    } catch (Exception ex) {
+      Status = ex.Message;
+    }
   }
 
   [RelayCommand]
@@ -236,7 +367,7 @@ public partial class GridUIViewModel : ViewModelBase {
     }
 
     _suppressRecalc = true;
-    FocalLength = cam.FocalLen;
+    FocalLength = cam.FocalLength;
     ImageHeight = cam.ImageHeight.ToString(CultureInfo.InvariantCulture);
     ImageWidth = cam.ImageWidth.ToString(CultureInfo.InvariantCulture);
     SensorHeight = cam.SensorHeight.ToString(CultureInfo.InvariantCulture);
@@ -281,11 +412,14 @@ public partial class GridUIViewModel : ViewModelBase {
     fovv = sensorheight * flscale / 1000;
   }
 
-  private void Recalc() {
+  private void Recalc(bool fitPreview = true) {
     if (_polygon.Count < 3) {
       Status = "Need at least 3 polygon points to generate a survey.";
       Result = new List<PointLatLngAlt>();
       WaypointCount = 0;
+      PhotoCount = 0;
+      StripCount = 0;
+      PublishPreview(fitPreview);
       return;
     }
 
@@ -293,10 +427,16 @@ public partial class GridUIViewModel : ViewModelBase {
       DoCalc();
     }
 
-    var startpos = (Grid.StartPosition)Enum.Parse(typeof(Grid.StartPosition), StartFrom);
+    if (!Enum.TryParse(StartFrom, out Grid.StartPosition startpos)) {
+      startpos = Grid.StartPosition.Home;
+    }
 
     List<PointLatLngAlt> grid;
     try {
+      if (startpos == Grid.StartPosition.Point) {
+        int startIndex = Math.Clamp(StartPointNumber - 1, 0, _polygon.Count - 1);
+        Grid.StartPointLatLngAlt = new PointLatLngAlt(_polygon[startIndex]);
+      }
       if (Corridor) {
         grid = Grid.CreateCorridor(_polygon, Altitude, Distance, Spacing, Angle, Overshoot1,
             Overshoot2, startpos, false, (float)MinLaneSeparation, CorridorWidth, (float)Leadin);
@@ -306,25 +446,84 @@ public partial class GridUIViewModel : ViewModelBase {
             ClockwiseLaps, MatchSpiralPerimeter, Laps);
       } else {
         grid = Grid.CreateGrid(_polygon, Altitude, Distance, Spacing, Angle, Overshoot1, Overshoot2,
-            startpos, false, (float)MinLaneSeparation, (float)Leadin, (float)Leadin2, _home);
+            startpos, false, (float)MinLaneSeparation, (float)Leadin, (float)Leadin2, _home,
+            OptimizeForDistance);
       }
 
       if (grid.Count > 0 && CrossGrid) {
         Grid.StartPointLatLngAlt = grid[grid.Count - 1];
         grid.AddRange(Grid.CreateGrid(_polygon, Altitude, Distance, Spacing, Angle + 90.0,
             Overshoot1, Overshoot2, Grid.StartPosition.Point, false, (float)MinLaneSeparation,
-            (float)Leadin, (float)Leadin2, _home));
+            (float)Leadin, (float)Leadin2, _home, OptimizeForDistance));
       }
     } catch (Exception ex) {
       Status = "Grid generation failed: " + ex.Message;
       Result = new List<PointLatLngAlt>();
       WaypointCount = 0;
+      PhotoCount = 0;
+      StripCount = 0;
+      PublishPreview(fitPreview);
       return;
     }
 
     Result = grid;
     ComputeStats(grid);
+    PublishPreview(fitPreview);
   }
+
+  internal void MoveBoundaryPoint(int index, double lat, double lng) {
+    if (index < 0 || index >= _polygon.Count || !double.IsFinite(lat) ||
+        !double.IsFinite(lng)) {
+      return;
+    }
+
+    PointLatLngAlt current = _polygon[index];
+    current.Lat = Math.Clamp(lat, -90, 90);
+    current.Lng = Math.Clamp(lng, -180, 180);
+    _polygon[index] = current;
+    Recalc(fitPreview: false);
+  }
+
+  internal void ReplaceBoundary(IReadOnlyList<PointLatLngAlt> boundary) {
+    ArgumentNullException.ThrowIfNull(boundary);
+    var replacement = boundary
+        .Where(point => double.IsFinite(point.Lat) && double.IsFinite(point.Lng))
+        .Select(point => new PointLatLngAlt(point) {
+          Lat = Math.Clamp(point.Lat, -90, 90),
+          Lng = Math.Clamp(point.Lng, -180, 180),
+        })
+        .ToList();
+    if (replacement.Count < 3) {
+      return;
+    }
+
+    _polygon = replacement;
+    StartPointNumber = Math.Clamp(StartPointNumber, 1, _polygon.Count);
+    OnPropertyChanged(nameof(BoundaryPointCount));
+    Recalc(fitPreview: false);
+  }
+
+  internal SurveyGridPreviewState GetPreviewState() {
+    double horizontalFov = 0;
+    double verticalFov = 0;
+    if (double.IsFinite(FocalLength) && FocalLength > 0 &&
+        double.TryParse(SensorWidth, NumberStyles.Float, CultureInfo.InvariantCulture,
+            out double sensorWidth) && sensorWidth > 0 &&
+        double.TryParse(SensorHeight, NumberStyles.Float, CultureInfo.InvariantCulture,
+            out double sensorHeight) && sensorHeight > 0) {
+      horizontalFov = Math.Atan(sensorWidth / (2 * FocalLength)) * _rad2Deg * 2;
+      verticalFov = Math.Atan(sensorHeight / (2 * FocalLength)) * _rad2Deg * 2;
+    }
+
+    return new SurveyGridPreviewState(
+        _polygon.Select(point => new PointLatLngAlt(point)).ToArray(),
+        Result.Select(point => new PointLatLngAlt(point)).ToArray(),
+        new PointLatLngAlt(_home), Corridor, ShowBoundary, ShowGrid, ShowMarkers,
+        ShowInternals, ShowFootprints, Angle, CamDirection, HoldHeading, Heading,
+        horizontalFov, verticalFov);
+  }
+
+  private void PublishPreview(bool fit) => PreviewChanged?.Invoke(GetPreviewState(), fit);
 
   private void ComputeStats(List<PointLatLngAlt> grid) {
     if (grid.Count == 0) {
@@ -369,6 +568,12 @@ public partial class GridUIViewModel : ViewModelBase {
     DistBetweenLinesText = Distance.ToString("0.##", CultureInfo.InvariantCulture) + " m";
     FootprintText = FovH + " x " + FovV + " m";
     TurnRadText = (turnrad * 2).ToString("0", CultureInfo.InvariantCulture) + " m";
+
+    var terrain = SurveyGridSupport.ComputeTerrainStats(grid, _elevationProvider);
+    GroundElevationText = terrain.SampleCount == 0
+        ? "Unavailable"
+        : terrain.Minimum.ToString("0", CultureInfo.InvariantCulture) + "-" +
+          terrain.Maximum.ToString("0", CultureInfo.InvariantCulture) + " m";
 
     double flyspeedms = FlyingSpeed <= 0 ? 1 : FlyingSpeed;
     PhotoCount = images;
@@ -456,69 +661,76 @@ public partial class GridUIViewModel : ViewModelBase {
   }
 
   private void LoadCameras() {
-    ReadCameraXml(Settings.GetRunningDirectory() + "camerasBuiltin.xml");
-    ReadCameraXml(Settings.GetUserDataDirectory() + "cameras.xml");
+    _cameras.Clear();
+    foreach (var (name, profile) in SurveyGridSupport.ReadCameraFiles(
+                 Path.Combine(Settings.GetRunningDirectory(), "camerasBuiltin.xml"),
+                 Path.Combine(Settings.GetUserDataDirectory(), "cameras.xml"))) {
+      _cameras[name] = profile;
+    }
+    RefreshCameraNames();
+  }
 
-    foreach (var name in _cameras.Keys.OrderBy(n => n)) {
-      if (!Cameras.Contains(name)) {
-        Cameras.Add(name);
+  public void LoadSamplePhoto(string filename) {
+    try {
+      var metadata = SurveyGridSupport.ReadSamplePhoto(filename);
+      _suppressRecalc = true;
+      ImageWidth = metadata.Width.ToString(CultureInfo.InvariantCulture);
+      ImageHeight = metadata.Height.ToString(CultureInfo.InvariantCulture);
+      if (metadata.FocalLength.HasValue) {
+        FocalLength = metadata.FocalLength.Value;
       }
+      _suppressRecalc = false;
+      Recalc();
+      Status = $"Loaded camera metadata from {Path.GetFileName(filename)}.";
+    } catch (Exception ex) {
+      _suppressRecalc = false;
+      Status = "Unable to read sample photo: " + ex.Message;
     }
   }
 
-  private void ReadCameraXml(string filename) {
-    if (!File.Exists(filename)) {
-      return;
+  public bool SaveCameraProfile(string name) {
+    name = name.Trim();
+    if (name.Length == 0 || !TryPositiveFloat(ImageWidth, out float imageWidth) ||
+        !TryPositiveFloat(ImageHeight, out float imageHeight) ||
+        !TryPositiveFloat(SensorWidth, out float sensorWidth) ||
+        !TryPositiveFloat(SensorHeight, out float sensorHeight) ||
+        !double.IsFinite(FocalLength) || FocalLength <= 0 || FocalLength > float.MaxValue) {
+      Status = "Camera name and all focal, sensor and image values must be positive numbers.";
+      return false;
     }
 
+    var profile = new SurveyCameraProfile(name, (float)FocalLength, sensorWidth, sensorHeight,
+        imageWidth, imageHeight);
+    _cameras[name] = profile;
     try {
-      using var reader = new XmlTextReader(filename);
-      var ci = new CultureInfo("en-US");
-      while (reader.Read()) {
-        reader.MoveToElement();
-        if (reader.Name != "Camera") {
-          continue;
-        }
+      SurveyGridSupport.WriteCameraFile(
+          Path.Combine(Settings.GetUserDataDirectory(), "cameras.xml"), _cameras.Values);
+      RefreshCameraNames();
+      SelectedCamera = name;
+      Status = $"Saved camera profile '{name}'.";
+      return true;
+    } catch (Exception ex) {
+      Status = "Unable to save camera profile: " + ex.Message;
+      return false;
+    }
+  }
 
-        var cam = new CameraInfo();
-        while (reader.Read()) {
-          reader.MoveToElement();
-          bool stop = false;
-          switch (reader.Name) {
-            case "name":
-              cam.Name = reader.ReadString();
-              break;
-            case "imgw":
-              cam.ImageWidth = float.Parse(reader.ReadString(), ci);
-              break;
-            case "imgh":
-              cam.ImageHeight = float.Parse(reader.ReadString(), ci);
-              break;
-            case "senw":
-              cam.SensorWidth = float.Parse(reader.ReadString(), ci);
-              break;
-            case "senh":
-              cam.SensorHeight = float.Parse(reader.ReadString(), ci);
-              break;
-            case "flen":
-              cam.FocalLen = float.Parse(reader.ReadString(), ci);
-              break;
-            case "Camera":
-              if (!string.IsNullOrEmpty(cam.Name)) {
-                _cameras[cam.Name] = cam;
-              }
+  public void SaveGridFile(string filename) {
+    try {
+      SurveyGridSupport.SaveGrid(filename, CreateGridData());
+      SaveSettings();
+      Status = $"Saved survey configuration to {Path.GetFileName(filename)}.";
+    } catch (Exception ex) {
+      Status = "Unable to save survey configuration: " + ex.Message;
+    }
+  }
 
-              stop = true;
-              break;
-          }
-
-          if (stop) {
-            break;
-          }
-        }
-      }
-    } catch {
-
+  public void LoadGridFile(string filename) {
+    try {
+      ApplyGridData(SurveyGridSupport.LoadGrid(filename));
+      Status = $"Loaded survey configuration from {Path.GetFileName(filename)}.";
+    } catch (Exception ex) {
+      Status = "Unable to load survey configuration: " + ex.Message;
     }
   }
 
@@ -526,6 +738,21 @@ public partial class GridUIViewModel : ViewModelBase {
     Set("grid_alt", Altitude);
     Set("grid_angle", Angle);
     Set("grid_speed", FlyingSpeed);
+    Set("grid_use_speed", UseSpeed);
+    Set("grid_trigger_mode", TriggerMode);
+    Set("grid_stop_trigger", StopTriggerAtStripEnds);
+    Set("grid_add_takeoff", AddTakeoff);
+    Set("grid_takeoff_alt", TakeoffAltitude);
+    Set("grid_finish_action", FinishAction);
+    Set("grid_spline", UseSplineWaypoints);
+    Set("grid_hold_heading", HoldHeading);
+    Set("grid_heading", Heading);
+    Set("grid_delay", WaypointDelay);
+    Set("grid_servo_number", ServoNumber);
+    Set("grid_servo_pwm", ServoPwm);
+    Set("grid_servo_repeat", ServoRepeatSeconds);
+    Set("grid_servo_low", ServoLowPwm);
+    Set("grid_servo_high", ServoHighPwm);
     Set("grid_camera", SelectedCamera);
     Set("grid_camdir", CamDirection);
     Set("grid_dist", Distance);
@@ -542,6 +769,8 @@ public partial class GridUIViewModel : ViewModelBase {
     Set("grid_min_lane_separation", MinLaneSeparation);
     Set("grid_internals", ShowInternals);
     Set("grid_footprints", ShowFootprints);
+    Set("grid_corridor", Corridor);
+    Set("grid_corridor_width", CorridorWidth);
     Set("grid_clockwise_laps", ClockwiseLaps);
     Set("grid_laps", Laps);
     Set("grid_match_spiral_perimeter", MatchSpiralPerimeter);
@@ -549,8 +778,22 @@ public partial class GridUIViewModel : ViewModelBase {
 
   private void LoadSettings() {
     Altitude = GetD("grid_alt", Altitude);
-    Angle = GetD("grid_angle", Angle);
     FlyingSpeed = GetD("grid_speed", FlyingSpeed);
+    UseSpeed = GetB("grid_use_speed", UseSpeed);
+    TriggerMode = GetChoice("grid_trigger_mode", TriggerMode, TriggerModes);
+    StopTriggerAtStripEnds = GetB("grid_stop_trigger", StopTriggerAtStripEnds);
+    AddTakeoff = GetB("grid_add_takeoff", AddTakeoff);
+    TakeoffAltitude = GetD("grid_takeoff_alt", TakeoffAltitude);
+    FinishAction = GetChoice("grid_finish_action", FinishAction, FinishActions);
+    UseSplineWaypoints = GetB("grid_spline", UseSplineWaypoints);
+    HoldHeading = GetB("grid_hold_heading", HoldHeading);
+    Heading = GetD("grid_heading", Heading);
+    WaypointDelay = GetD("grid_delay", WaypointDelay);
+    ServoNumber = (int)GetD("grid_servo_number", ServoNumber);
+    ServoPwm = (int)GetD("grid_servo_pwm", ServoPwm);
+    ServoRepeatSeconds = GetD("grid_servo_repeat", ServoRepeatSeconds);
+    ServoLowPwm = (int)GetD("grid_servo_low", ServoLowPwm);
+    ServoHighPwm = (int)GetD("grid_servo_high", ServoHighPwm);
     CamDirection = GetB("grid_camdir", CamDirection);
     Distance = GetD("grid_dist", Distance);
     Spacing = GetD("grid_spacing", Spacing);
@@ -566,11 +809,120 @@ public partial class GridUIViewModel : ViewModelBase {
     MinLaneSeparation = GetD("grid_min_lane_separation", MinLaneSeparation);
     ShowInternals = GetB("grid_internals", ShowInternals);
     ShowFootprints = GetB("grid_footprints", ShowFootprints);
+    Corridor = GetB("grid_corridor", Corridor);
+    CorridorWidth = GetD("grid_corridor_width", CorridorWidth);
     ClockwiseLaps = (int)GetD("grid_clockwise_laps", ClockwiseLaps);
     Laps = (int)GetD("grid_laps", Laps);
     MatchSpiralPerimeter = GetB("grid_match_spiral_perimeter", MatchSpiralPerimeter);
 
     SelectedCamera = GetS("grid_camera", SelectedCamera);
+  }
+
+  internal GridData CreateGridData() => new() {
+    poly = _polygon.ToList(),
+    camera = SelectedCamera,
+    alt = (decimal)Altitude,
+    angle = (decimal)Angle,
+    camdir = CamDirection,
+    speed = (decimal)FlyingSpeed,
+    usespeed = UseSpeed,
+    autotakeoff = AddTakeoff,
+    autotakeoff_RTL = FinishAction == SurveyMissionBuilder.FinishRtl,
+    splitmission = SplitCount,
+    internals = ShowInternals,
+    footprints = ShowFootprints,
+    advanced = true,
+    dist = (decimal)Distance,
+    overshoot1 = (decimal)Overshoot1,
+    overshoot2 = (decimal)Overshoot2,
+    leadin = (decimal)Leadin,
+    leadin2 = (decimal)Leadin2,
+    startfrom = StartFrom,
+    overlap = (decimal)Overlap,
+    sidelap = (decimal)Sidelap,
+    spacing = (decimal)Spacing,
+    crossgrid = CrossGrid,
+    spiral = Spiral,
+    copter_delay = (decimal)WaypointDelay,
+    copter_headinghold_chk = HoldHeading,
+    copter_headinghold = (decimal)Heading,
+    copter_spline = UseSplineWaypoints,
+    minlaneseparation = (decimal)MinLaneSeparation,
+    clockwiseLaps = ClockwiseLaps,
+    laps = Laps,
+    matchPerimeter = MatchSpiralPerimeter,
+    trigdist = TriggerMode == SurveyMissionBuilder.TriggerDistance,
+    digicam = TriggerMode == SurveyMissionBuilder.TriggerDigicam,
+    repeatservo = TriggerMode == SurveyMissionBuilder.TriggerRepeatServo,
+    breaktrigdist = StopTriggerAtStripEnds,
+    repeatservo_no = ServoNumber,
+    repeatservo_pwm = ServoPwm,
+    repeatservo_cycle = (decimal)ServoRepeatSeconds,
+    setservo_no = TriggerMode == SurveyMissionBuilder.TriggerSetServo ? ServoNumber : 0,
+    setservo_low = ServoLowPwm,
+    setservo_high = ServoHighPwm,
+  };
+
+  internal void ApplyGridData(GridData data) {
+    _suppressRecalc = true;
+    _polygon = data.poly?.ToList() ?? new List<PointLatLngAlt>();
+    StartPointNumber = Math.Clamp(StartPointNumber, 1, Math.Max(1, _polygon.Count));
+    OnPropertyChanged(nameof(BoundaryPointCount));
+    Altitude = (double)data.alt;
+    Angle = (double)data.angle;
+    CamDirection = data.camdir;
+    UseSpeed = data.usespeed;
+    FlyingSpeed = (double)data.speed;
+    AddTakeoff = data.autotakeoff;
+    FinishAction = !data.autotakeoff ? SurveyMissionBuilder.FinishNone
+        : data.autotakeoff_RTL ? SurveyMissionBuilder.FinishRtl : SurveyMissionBuilder.FinishLand;
+    SplitCount = Math.Max(1, (int)data.splitmission);
+    Distance = (double)data.dist;
+    Overshoot1 = (double)data.overshoot1;
+    Overshoot2 = (double)data.overshoot2;
+    Leadin = (double)data.leadin;
+    Leadin2 = (double)data.leadin2;
+    StartFrom = Enum.TryParse<Grid.StartPosition>(data.startfrom, out _) ? data.startfrom : StartFrom;
+    Overlap = (double)data.overlap;
+    Sidelap = (double)data.sidelap;
+    Spacing = (double)data.spacing;
+    CrossGrid = data.crossgrid;
+    Spiral = data.spiral;
+    WaypointDelay = (double)data.copter_delay;
+    HoldHeading = data.copter_headinghold_chk;
+    Heading = (double)data.copter_headinghold;
+    UseSplineWaypoints = data.copter_spline;
+    MinLaneSeparation = (double)data.minlaneseparation;
+    ClockwiseLaps = Math.Max(0, (int)data.clockwiseLaps);
+    Laps = Math.Max(0, (int)data.laps);
+    MatchSpiralPerimeter = data.matchPerimeter;
+    TriggerMode = data.trigdist ? SurveyMissionBuilder.TriggerDistance
+        : data.digicam ? SurveyMissionBuilder.TriggerDigicam
+        : data.repeatservo ? SurveyMissionBuilder.TriggerRepeatServo
+        : data.setservo_no > 0 ? SurveyMissionBuilder.TriggerSetServo
+        : SurveyMissionBuilder.TriggerNone;
+    StopTriggerAtStripEnds = data.breaktrigdist;
+    if (data.repeatservo_no > 0) {
+      ServoNumber = (int)data.repeatservo_no;
+    } else if (data.setservo_no > 0) {
+      ServoNumber = (int)data.setservo_no;
+    }
+    if (data.repeatservo_pwm > 0) {
+      ServoPwm = (int)data.repeatservo_pwm;
+    }
+    ServoRepeatSeconds = (double)data.repeatservo_cycle;
+    if (data.setservo_low > 0) {
+      ServoLowPwm = (int)data.setservo_low;
+    }
+    if (data.setservo_high > 0) {
+      ServoHighPwm = (int)data.setservo_high;
+    }
+    ShowInternals = data.internals;
+    ShowFootprints = data.footprints;
+    SelectedCamera = data.camera ?? "";
+    _suppressRecalc = false;
+    ApplyCamera();
+    Recalc();
   }
 
   private static void Set(string key, double v) =>
@@ -596,12 +948,51 @@ public partial class GridUIViewModel : ViewModelBase {
       Settings.Instance.ContainsKey(key) && Settings.Instance[key] != null ? Settings.Instance[key]
                                                                            : fallback;
 
-  private sealed class CameraInfo {
-    public string Name = "";
-    public float FocalLen;
-    public float SensorWidth;
-    public float SensorHeight;
-    public float ImageWidth;
-    public float ImageHeight;
+  private static string GetChoice(string key, string fallback, IEnumerable<string> choices) {
+    string value = GetS(key, fallback);
+    return choices.Contains(value, StringComparer.Ordinal) ? value : fallback;
+  }
+
+  private void RefreshCameraNames() {
+    Cameras.Clear();
+    foreach (string name in _cameras.Keys.OrderBy(name => name, StringComparer.Ordinal)) {
+      Cameras.Add(name);
+    }
+  }
+
+  private static bool TryPositiveFloat(string text, out float value) =>
+      float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+      float.IsFinite(value) && value > 0;
+
+  private static double? GetElevation(PointLatLngAlt point) {
+    var result = srtm.getAltitude(point.Lat, point.Lng);
+    return result.currenttype == srtm.tiletype.invalid ? null : result.alt;
+  }
+
+  private static double ReadRestoreSpeed() {
+    try {
+      var parameters = AppState.comPort.MAV.param;
+      if (parameters["WPNAV_SPEED"] != null) {
+        return parameters["WPNAV_SPEED"].Value / 100.0;
+      }
+      if (parameters["WP_SPD"] != null) {
+        return parameters["WP_SPD"].Value;
+      }
+    } catch {
+    }
+    return 0;
+  }
+
+  private void SaveCameraFov() {
+    if (!TryPositiveFloat(SensorWidth, out float width) ||
+        !TryPositiveFloat(SensorHeight, out float height) || FocalLength <= 0) {
+      return;
+    }
+    double horizontal = 2 * Math.Atan(width / (2 * FocalLength)) * _rad2Deg;
+    double vertical = 2 * Math.Atan(height / (2 * FocalLength)) * _rad2Deg;
+    Settings.Instance["camera_fovh"] = (CamDirection ? horizontal : vertical)
+        .ToString(CultureInfo.InvariantCulture);
+    Settings.Instance["camera_fovv"] = (CamDirection ? vertical : horizontal)
+        .ToString(CultureInfo.InvariantCulture);
   }
 }

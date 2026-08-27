@@ -15,6 +15,8 @@
   <Grid Margin="10" RowDefinitions="Auto,*,Auto">
     <WrapPanel Grid.Row="0" Orientation="Horizontal" ItemSpacing="6" LineSpacing="6">
       <Button x:Name="OpenBtn" Content="Open log…" />
+      <Button x:Name="IndexBtn" Content="Log Index…" />
+      <Button x:Name="MagFitBtn" Content="MagFit…" />
       <Button x:Name="GraphBtn" Content="Graph Left" />
       <Button x:Name="GraphRightBtn" Content="Graph Right" />
       <Button x:Name="RemoveBtn" Content="Remove Item" />
@@ -37,7 +39,7 @@
                 SelectedItem="{Binding SelectedPreset}">
         <ComboBox.ItemTemplate>
           <DataTemplate>
-            <TextBlock Text="{Binding Name}" />
+            <TextBlock Text="{Binding Name}" ToolTip.Tip="{Binding Description}" />
           </DataTemplate>
         </ComboBox.ItemTemplate>
       </ComboBox>
@@ -46,6 +48,8 @@
       <Button x:Name="ModeBtn" Content="Mode" />
       <Button x:Name="ErrBtn" Content="Errors" />
       <Button x:Name="EvBtn" Content="Events" />
+      <Button x:Name="MsgBtn" Content="Messages" />
+      <Button x:Name="ParamsBtn" Content="Parameters" />
       <ToggleButton x:Name="GridToggle" Content="Data Table" />
       <ToggleButton x:Name="MapToggle" Content="Map" />
       <Border Width="1" Background="#666" Margin="4,0" />

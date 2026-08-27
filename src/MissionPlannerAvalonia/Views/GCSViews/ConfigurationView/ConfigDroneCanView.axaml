@@ -12,31 +12,99 @@
   x:DataType="cv:ConfigDroneCanViewModel"
   Background="{DynamicResource MpControlBg}"
 >
-  <Grid RowDefinitions="Auto,Auto,Auto,Auto,2*,Auto,Auto,Auto,2*,2*" Margin="16">
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,2*,Auto,Auto,Auto,Auto,2*,2*" Margin="16">
     <TextBlock Grid.Row="0" Classes="pagetitle" Text="DroneCAN / UAVCAN" />
 
-    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="0,8,0,8">
-      <ComboBox
-        ItemsSource="{Binding BusOptions}"
-        SelectedIndex="{Binding SelectedBusIndex}"
-        Width="160"
-        MinHeight="28"
-      />
-      <Button Content="{Binding ConnectLabel}" Command="{Binding ToggleConnectCommand}" />
-      <Button Content="Refresh" Command="{Binding RefreshCommand}" />
-      <Button Content="Filter" Command="{Binding FilterCommand}" />
-      <Button Content="Stats" Command="{Binding StatsCommand}" />
-      <Button Name="BusInspectorBtn" Content="Bus Inspector" />
-      <CheckBox Content="Exit SLCAN on leave?" IsChecked="{Binding ExitSlcanOnLeave}" />
-      <CheckBox Content="Log" IsChecked="{Binding LogToFile}" />
+    <StackPanel Grid.Row="1" Spacing="6" Margin="0,8,0,8">
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <ComboBox
+          x:Name="DroneCanInterfaceSelector"
+          ItemsSource="{Binding BusOptions}"
+          SelectedIndex="{Binding SelectedBusIndex}"
+          IsEnabled="{Binding CanChangeInterface}"
+          Width="160"
+          MinHeight="28"
+        />
+        <Button x:Name="DroneCanConnectButton" Content="{Binding ConnectLabel}"
+                Command="{Binding ToggleConnectCommand}"
+                IsEnabled="{Binding CanToggleConnection}" />
+        <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+        <Button Content="Filter" Command="{Binding FilterCommand}"
+                IsEnabled="{Binding CanFilterFrames}" />
+        <Button Content="Stats" Command="{Binding StatsCommand}" />
+        <Button Name="BusInspectorBtn" Content="Bus Inspector" />
+        <CheckBox Content="Exit SLCAN on leave?" IsChecked="{Binding ExitSlcanOnLeave}"
+                  IsVisible="{Binding ShowDirectSerialOptions}" />
+        <CheckBox Content="Log" IsChecked="{Binding LogToFile}" />
+      </StackPanel>
+
+      <StackPanel
+        x:Name="DirectSlcanOptions"
+        Orientation="Horizontal"
+        Spacing="8"
+        IsVisible="{Binding ShowDirectSerialOptions}"
+      >
+        <TextBlock Classes="fieldlbl" Text="SLCAN serial port" VerticalAlignment="Center" />
+        <ComboBox
+          x:Name="DirectSlcanPortSelector"
+          ItemsSource="{Binding SerialPorts}"
+          SelectedItem="{Binding SelectedSerialPort}"
+          IsEnabled="{Binding CanEditDirectSerial}"
+          MinWidth="280"
+        />
+        <TextBlock Classes="fieldlbl" Text="Host baud" VerticalAlignment="Center" />
+        <ComboBox
+          x:Name="DirectSlcanBaudSelector"
+          ItemsSource="{Binding SerialBaudOptions}"
+          SelectedItem="{Binding SelectedSerialBaud}"
+          IsEnabled="{Binding CanEditDirectSerial}"
+          Width="120"
+        />
+        <Button Content="Rescan ports" Command="{Binding RefreshSerialPortsCommand}"
+                IsEnabled="{Binding CanEditDirectSerial}" />
+        <Button x:Name="PrepareAutopilotSlcanButton"
+                Content="Prepare autopilot SLCAN"
+                Command="{Binding PrepareAutopilotSlcanCommand}"
+                IsEnabled="{Binding CanChangeInterface}" />
+      </StackPanel>
+
+      <StackPanel
+        x:Name="MulticastOptions"
+        Orientation="Horizontal"
+        Spacing="8"
+        IsVisible="{Binding ShowMulticastOptions}"
+      >
+        <TextBlock Classes="fieldlbl" Text="IPv4 network interface" VerticalAlignment="Center" />
+        <ComboBox
+          x:Name="MulticastInterfaceSelector"
+          ItemsSource="{Binding NetworkInterfaces}"
+          SelectedItem="{Binding SelectedNetworkInterface}"
+          IsEnabled="{Binding CanEditNetworkInterface}"
+          MinWidth="440"
+        />
+        <Button x:Name="RefreshMulticastInterfacesButton"
+                Content="Rescan interfaces"
+                Command="{Binding RefreshNetworkInterfacesCommand}"
+                IsEnabled="{Binding CanEditNetworkInterface}" />
+      </StackPanel>
     </StackPanel>
 
     <TextBlock
       Grid.Row="2"
-      Text="After enabling SLCAN you can no longer connect via MAVLink. Leave this screen and wait 2 seconds before connecting again."
+      Text="Direct SLCAN owns the selected serial port and does not require a MAVLink connection. If that port currently carries MAVLink, first enable SLCAN on the autopilot/adapter and disconnect the MAVLink link; Mission Planner will refuse to open the same device twice."
       Classes="fieldlbl"
       TextWrapping="Wrap"
       Margin="0,0,0,4"
+      IsVisible="{Binding ShowDirectSerialOptions}"
+    />
+
+    <TextBlock
+      Grid.Row="2"
+      Text="Multicast CAN1/CAN2 uses the official pydronecan-compatible groups 239.65.82.0/1 on UDP port 57732. Select the IPv4 interface connected to that multicast network; no MAVLink vehicle connection is required."
+      Classes="fieldlbl"
+      TextWrapping="Wrap"
+      Margin="0,0,0,4"
+      IsVisible="{Binding ShowMulticastOptions}"
     />
 
     <TextBlock
@@ -88,6 +156,8 @@
       <Button Content="Write" Command="{Binding WriteParametersCommand}" />
       <Button Content="Save to Flash" Command="{Binding SaveConfigCommand}" />
       <Button Content="Erase" Command="{Binding EraseConfigCommand}" />
+      <Button Content="Import .param…" Command="{Binding ImportParametersCommand}" />
+      <Button Content="Export .param…" Command="{Binding ExportParametersCommand}" />
     </StackPanel>
 
     <TextBlock
@@ -98,8 +168,15 @@
       Margin="0,0,0,8"
     />
 
+    <StackPanel Grid.Row="7" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
+      <TextBox Width="260" Watermark="Search parameters (≥2 chars)…"
+               Text="{Binding ParameterSearch}" />
+      <CheckBox Content="Modified only" IsChecked="{Binding ShowModifiedParametersOnly}"
+                VerticalAlignment="Center" />
+    </StackPanel>
+
     <Grid
-      Grid.Row="7"
+      Grid.Row="8"
       ColumnDefinitions="Auto,*,Auto,*"
       RowDefinitions="Auto,Auto,Auto,Auto,Auto"
       Margin="0,0,0,8"
@@ -126,13 +203,22 @@
     </Grid>
 
     <DataGrid
-      Grid.Row="8"
+      Grid.Row="9"
       ItemsSource="{Binding NodeParams}"
       AutoGenerateColumns="False"
       GridLinesVisibility="All"
       HeadersVisibility="Column"
     >
       <DataGrid.Columns>
+        <DataGridTemplateColumn Header="Fav" Width="48">
+          <DataGridTemplateColumn.CellTemplate>
+            <DataTemplate x:DataType="cv:DroneCanParam">
+              <Button Content="{Binding FavoriteMarker}"
+                      Command="{Binding $parent[DataGrid].((cv:ConfigDroneCanViewModel)DataContext).ToggleParameterFavoriteCommand}"
+                      CommandParameter="{Binding}" Padding="4,0" />
+            </DataTemplate>
+          </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
         <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*" IsReadOnly="True" />
         <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" IsReadOnly="False" />
         <DataGridTextColumn Header="Min" Binding="{Binding Min}" Width="*" IsReadOnly="True" />
@@ -142,7 +228,7 @@
     </DataGrid>
 
     <DataGrid
-      Grid.Row="9"
+      Grid.Row="10"
       ItemsSource="{Binding DebugLog}"
       AutoGenerateColumns="False"
       IsReadOnly="True"
