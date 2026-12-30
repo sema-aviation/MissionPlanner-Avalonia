@@ -456,7 +456,7 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     await ConnectStreamAsync(stream, sel, showDialog: true);
   }
 
-  private async Task<bool> ConnectStreamAsync(
+  internal async Task<bool> ConnectStreamAsync(
       ICommsSerial stream, string label, bool showDialog) {
     if (_connecting) {
       return false;
