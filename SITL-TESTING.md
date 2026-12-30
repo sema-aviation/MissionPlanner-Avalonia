@@ -92,3 +92,40 @@ relies on them. Tick what behaves; report what doesn't.
 
 Anything that misbehaves is a real bug to fix before this port is trustworthy. Until the checklist
 passes cleanly for the screens you depend on, **fly with official Mission Planner**, not this build.
+
+---
+
+## D. Automated Live SITL & Real Flight Log Suite (Docker + Colima on macOS)
+
+`tests/MissionPlannerAvalonia.Tests/FlightVerificationTests.cs` can run end-to-end against real
+flight logs and official ArduPilot Linux SITL binaries (`arduplane` / `arducopter`):
+
+```bash
+# 1. Start Colima with Rosetta (Apple Silicon) and launch official ArduPlane (or ArduCopter) SITL
+colima start --cpu 2 --memory 2 --vm-type vz --vz-rosetta
+docker run -d --name mp-sitl --platform linux/amd64 -p 5760:5760 \
+  -v /path/to/sitl:/sitl -w /tmp ubuntu:22.04 \
+  /sitl/arduplane --model plane --home 41.0082,28.9784,50,0 --serial0 tcp:0 --wipe
+
+# 2. Run the full suite against live SITL + optional real .tlog/.bin directory
+MP_SITL_HOST=127.0.0.1 MP_SITL_PORT=5760 MP_SITL_TYPE=plane \
+MP_FLIGHT_LOG_DIR=/path/to/logs \
+dotnet test tests/MissionPlannerAvalonia.Tests/MissionPlannerAvalonia.Tests.csproj -c Release
+
+# 3. Clean up all leftovers
+docker rm -f mp-sitl && colima stop
+```
+
+---
+
+## E. Real Hardware Bench Checklist — Cube Orange / Cube Orange+ / Cube Black (PROPS REMOVED)
+
+Run this checklist on the bench before taking this build to the field:
+
+- [ ] **Port discovery (macOS/Linux/Windows):** Both Cube USB interfaces (MAVLink + SLCAN) appear cleanly without `/dev/tty.*` DCD hangs; selecting the MAVLink port connects and downloads all parameters via MAVFTP.
+- [ ] **Live telemetry & HUD:** Attitude horizon, altitude, airspeed/groundspeed, heading, battery 1/2 voltage, GPS fix/sats, EKF/Vibe/PreArm badges update smoothly; `Modes` dropdown shows the exact vehicle modes (Plane/QuadPlane/Copter).
+- [ ] **Stale telemetry & physical unplug:** Disconnect telemetry radio or yank USB cable — HUD shows flashing **`NO HEARTBEAT`** within ~4 s, UI stays 100% responsive (no freeze), link recovers cleanly on replug, and `.tlog` file is valid and closed.
+- [ ] **Mission round-trip:** On **PLAN**, set Home + 3 waypoints (Takeoff, WP, RTL), click **Write**, clear grid, click **Read** — Home and all 3 waypoints match exact coordinates, frames (`Relative`/`Absolute`/`Terrain`), and altitudes (verify both Meters and Feet).
+- [ ] **Safety confirmations:** Verify confirmation dialogs appear before: Disarming while armed, disconnecting while armed, changing mode during Failsafe, `Engine_Stop`, `Terminate_Flight`, `Do_Parachute`, `Preflight_Reboot_Shutdown`, and `Absolute` altitude upload.
+- [ ] **Cube Orange peripherals:** Confirm 3 IMUs, multi-compass calibration, dual battery monitor, and carrier-board ADS-B receiver (`ADSB_VEHICLE` traffic) operate without UI errors or crashes.
+- [ ] **Firmware selection (dry check):** On `Install Firmware`, confirm `CubeOrange` (`board_id=140`) / `CubeOrangePlus` (`1063`) / `CubeBlack` (`9`, FMUv3 2 MB) selects the standard platform image and never picks `SimOnHardWare` or `periph`.
