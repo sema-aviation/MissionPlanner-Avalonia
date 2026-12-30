@@ -172,14 +172,15 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
     }
   }
 
-  [Obsolete]
   private void WriteParam(string name, double value) {
     if (_startup || !IsConnected || !Has(name)) {
       return;
     }
+    var sysid = (byte)_comPort.sysidcurrent;
+    var compid = (byte)_comPort.compidcurrent;
     _ = AppState.RunMavCommandAsync(() => {
       try {
-        _comPort.setParam(name, value);
+        _comPort.setParam(sysid, compid, name, value);
       } catch {
       }
     });

@@ -142,8 +142,11 @@ public class MapView : MapControl {
     }
   }
 
+  private static bool IsNullIsland(double lat, double lng) =>
+      Math.Abs(lat) < 1e-7 && Math.Abs(lng) < 1e-7;
+
   public void SetGuidedTarget(double lat, double lng) {
-    if (!double.IsFinite(lat) || !double.IsFinite(lng) || (lat == 0 && lng == 0)) {
+    if (!double.IsFinite(lat) || !double.IsFinite(lng) || IsNullIsland(lat, lng)) {
       _guidedTarget = null;
       _guided.Clear();
       _guided.DataHasChanged();
@@ -373,7 +376,7 @@ public class MapView : MapControl {
         foreach (var wp in wps) {
           double wlat = wp.x;
           double wlng = wp.y;
-          if (!double.IsFinite(wlat) || !double.IsFinite(wlng) || (wlat == 0 && wlng == 0)) {
+          if (!double.IsFinite(wlat) || !double.IsFinite(wlng) || IsNullIsland(wlat, wlng)) {
             continue;
           }
           var (wx, wy) = SphericalMercator.FromLonLat(
@@ -397,7 +400,7 @@ public class MapView : MapControl {
           }
         }
         if (wps.Length == 0 && home != null && double.IsFinite(home.Lat) && double.IsFinite(home.Lng)
-            && !(home.Lat == 0 && home.Lng == 0)) {
+            && !IsNullIsland(home.Lat, home.Lng)) {
           var (hx, hy) = SphericalMercator.FromLonLat(
               Math.Clamp(home.Lng, -180.0, 180.0), Math.Clamp(home.Lat, -85.0511, 85.0511));
           if (double.IsFinite(hx) && double.IsFinite(hy)) {
@@ -429,7 +432,7 @@ public class MapView : MapControl {
         foreach (var fp in fps) {
           double flat = fp.x / 1e7;
           double flng = fp.y / 1e7;
-          if (!double.IsFinite(flat) || !double.IsFinite(flng) || (flat == 0 && flng == 0)) {
+          if (!double.IsFinite(flat) || !double.IsFinite(flng) || IsNullIsland(flat, flng)) {
             continue;
           }
           var (fx, fy) = SphericalMercator.FromLonLat(
@@ -460,7 +463,7 @@ public class MapView : MapControl {
         foreach (var rp in rps) {
           double rlat = rp.x / 1e7;
           double rlng = rp.y / 1e7;
-          if (!double.IsFinite(rlat) || !double.IsFinite(rlng) || (rlat == 0 && rlng == 0)) {
+          if (!double.IsFinite(rlat) || !double.IsFinite(rlng) || IsNullIsland(rlat, rlng)) {
             continue;
           }
           var (rx, ry) = SphericalMercator.FromLonLat(
@@ -487,7 +490,7 @@ public class MapView : MapControl {
     // 4. Guided target from vehicle telemetry if set externally.
     try {
       var gm = mav.GuidedMode;
-      if (gm.x != 0 && gm.y != 0 && double.IsFinite(gm.x) && double.IsFinite(gm.y)) {
+      if (double.IsFinite(gm.x) && double.IsFinite(gm.y) && !IsNullIsland(gm.x, gm.y)) {
         double glat = Math.Abs(gm.x) > 90 ? gm.x / 1e7 : gm.x;
         double glng = Math.Abs(gm.y) > 180 ? gm.y / 1e7 : gm.y;
         if (_guidedTarget == null
@@ -515,7 +518,7 @@ public class MapView : MapControl {
         _adsb.Clear();
         foreach (var kv in _adsbPlanes) {
           var v = kv.Value.Plane;
-          if (!double.IsFinite(v.Lat) || !double.IsFinite(v.Lng) || (v.Lat == 0 && v.Lng == 0)) {
+          if (!double.IsFinite(v.Lat) || !double.IsFinite(v.Lng) || IsNullIsland(v.Lat, v.Lng)) {
             continue;
           }
           var (ax, ay) = SphericalMercator.FromLonLat(

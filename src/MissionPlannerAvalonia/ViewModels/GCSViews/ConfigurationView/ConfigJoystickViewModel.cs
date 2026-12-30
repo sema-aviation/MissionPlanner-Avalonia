@@ -357,24 +357,21 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycl
   }
 
   private void Pump() {
-    if (_joystick == null || !_joystick.enabled) {
+    var joy = _joystick;
+    if (joy == null || !joy.enabled) {
       return;
     }
 
     try {
-      if (_joystick == null) {
-        return;
-      }
-
-      _joystick.elevons = Elevons;
-      _joystick.manual_control = ManualControl;
+      joy.elevons = Elevons;
+      joy.manual_control = ManualControl;
 
       foreach (var row in Axes) {
-        row.Value = _joystick.getValueForChannel(row.ChannelNo);
+        row.Value = joy.getValueForChannel(row.ChannelNo);
       }
 
       foreach (var row in Buttons) {
-        row.Pressed = _joystick.isButtonPressed(row.Index);
+        row.Pressed = joy.isButtonPressed(row.Index);
       }
     } catch {
     }
