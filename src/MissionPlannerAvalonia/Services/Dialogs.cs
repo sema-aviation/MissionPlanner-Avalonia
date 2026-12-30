@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -61,19 +62,47 @@ public static class Dialogs {
     return ok;
   }
 
+  public static bool IsSafeHttpUrl(string? url) =>
+      Uri.TryCreate(url, UriKind.Absolute, out var uri)
+      && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
   public static void OpenUrl(string url) {
+    if (!IsSafeHttpUrl(url)) {
+      return;
+    }
     try {
-      Process.Start(url);
-    } catch {
       if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-        Process.Start(new ProcessStartInfo(url.Replace("&", "^&")) { UseShellExecute = true });
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
       } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
-        Process.Start("xdg-open", url);
+        var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+        psi.ArgumentList.Add(url);
+        Process.Start(psi);
       } else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-        Process.Start("open", url);
-      } else {
-        throw;
+        var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+        psi.ArgumentList.Add(url);
+        Process.Start(psi);
       }
+    } catch {
+    }
+  }
+
+  public static void OpenLocalFile(string path) {
+    if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) {
+      return;
+    }
+    try {
+      if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+      } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
+        var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+        psi.ArgumentList.Add(path);
+        Process.Start(psi);
+      } else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+        var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+        psi.ArgumentList.Add(path);
+        Process.Start(psi);
+      }
+    } catch {
     }
   }
 
@@ -184,6 +213,13 @@ public static class Dialogs {
 
   private static Task<T> ShowOwned<T>(Window w) {
     var owner = Owner;
-    return owner != null ? w.ShowDialog<T>(owner) : w.ShowDialog<T>(w);
+    if (owner != null) {
+      return w.ShowDialog<T>(owner);
+    }
+    var tcs = new TaskCompletionSource<T>();
+    w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+    w.Closed += (_, _) => tcs.TrySetResult(default!);
+    w.Show();
+    return tcs.Task;
   }
 }

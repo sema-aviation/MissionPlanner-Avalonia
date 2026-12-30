@@ -355,9 +355,11 @@ public partial class FlightPlannerViewModel : ViewModelBase {
       sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", w.Lng, w.Lat, w.Alt));
     }
     sb.AppendLine("</coordinates></LineString></Placemark></Document></kml>");
-    var path = Path.Combine(Path.GetTempPath(), "mission.kml");
+    var dir = Path.Combine(Services.AppPaths.CacheRoot, "kml");
+    Directory.CreateDirectory(dir);
+    var path = Path.Combine(dir, "mission.kml");
     File.WriteAllText(path, sb.ToString());
-    Services.Dialogs.OpenUrl(path);
+    Services.Dialogs.OpenLocalFile(path);
     return "Opened mission KML.";
   }
 

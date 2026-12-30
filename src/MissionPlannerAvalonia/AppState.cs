@@ -1,49 +1,129 @@
-using System.Collections.Generic;
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Avalonia.Threading;
 using MissionPlanner;
 using MissionPlanner.Comms;
+using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia;
 
 public static class AppState {
   public static MAVLinkInterface comPort { get; } = new MAVLinkInterface();
 
-  public static event System.Action? ConnectionChanged;
+  public static Services.MavLinkTransportRelease TransportRelease { get; } = new();
+
+  public static event Action? ConnectionChanged;
 
   public static void RaiseConnectionChanged() => ConnectionChanged?.Invoke();
 
-  public static bool IsConnected => comPort.BaseStream?.IsOpen == true;
+  public static bool IsConnected {
+    get {
+      try {
+        return comPort.BaseStream?.IsOpen == true;
+      } catch {
+        return false;
+      }
+    }
+  }
 
-  public static Dictionary<string, string> CommsSettings { get; } = new();
+  public static ConcurrentDictionary<string, string> CommsSettings { get; } = new();
 
   public static Services.ProgressReporter? ActiveConnectReporter { get; set; }
 
   static AppState() {
+    Services.AppPaths.Initialize();
 
     MAVLinkInterface.CreateIProgressReporterDialogue +=
         _ => new Services.ForwardingProgressReporter(ActiveConnectReporter);
 
+    global::System.CustomMessageBox.ShowEvent += OnUpstreamMessageBox;
+
     CommsBase.Settings += (name, value, set) => {
       if (set) {
-        CommsSettings[name] = value;
-        return value;
+        string val = value ?? "";
+        CommsSettings[name] = val;
+        try {
+          Settings.Instance[name] = val;
+        } catch {
+        }
+        return val;
       }
-      return CommsSettings.TryGetValue(name, out var v) ? v : "";
+      if (CommsSettings.TryGetValue(name, out var v)) {
+        return v;
+      }
+      try {
+        var persisted = Settings.Instance[name];
+        if (persisted != null) {
+          CommsSettings[name] = persisted;
+          return persisted;
+        }
+      } catch {
+      }
+      return "";
     };
 
     CommsBase.InputBoxShow += (string title, string prompt, ref string text) =>
         inputboxreturn.NotSet;
 
-    MissionPlanner.Utilities.srtm.datadirectory =
-        System.IO.Path.Combine(System.AppContext.BaseDirectory, "srtm");
+    try {
+      var gcsId = Settings.Instance.GetInt32("MAVLink_gcssysid", 255);
+      if (gcsId is >= 1 and <= 255) {
+        MAVLinkInterface.gcssysid = (byte)gcsId;
+      }
+    } catch {
+    }
 
     ApplyUnits();
   }
 
+  private static global::System.CustomMessageBox.DialogResult OnUpstreamMessageBox(
+      string text,
+      string caption,
+      global::System.CustomMessageBox.MessageBoxButtons buttons,
+      global::System.CustomMessageBox.MessageBoxIcon icon,
+      string yes,
+      string no) {
+    try {
+      if (Services.Dialogs.Owner == null) {
+        Trace.WriteLine($"[UpstreamMessageBox] {caption}: {text}");
+        return global::System.CustomMessageBox.DialogResult.OK;
+      }
+
+      if (Dispatcher.UIThread.CheckAccess()) {
+        _ = Services.Dialogs.Alert(
+            string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
+            text ?? "");
+        return global::System.CustomMessageBox.DialogResult.OK;
+      }
+
+      if (buttons == global::System.CustomMessageBox.MessageBoxButtons.YesNo) {
+        bool ok = Dispatcher.UIThread
+            .InvokeAsync(() => Services.Dialogs.Confirm(
+                string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
+                text ?? ""))
+            .GetAwaiter()
+            .GetResult();
+        return ok
+            ? global::System.CustomMessageBox.DialogResult.Yes
+            : global::System.CustomMessageBox.DialogResult.No;
+      }
+
+      Dispatcher.UIThread.Post(() =>
+          _ = Services.Dialogs.Alert(
+              string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
+              text ?? ""));
+      return global::System.CustomMessageBox.DialogResult.OK;
+    } catch {
+      return global::System.CustomMessageBox.DialogResult.OK;
+    }
+  }
+
   public static void ApplyUnits() {
     try {
-      var s = MissionPlanner.Utilities.Settings.Instance;
+      var s = Settings.Instance;
 
-      if (s["distunits"] != null && System.Enum.TryParse<distances>(s["distunits"], out var d)
+      if (s["distunits"] != null && Enum.TryParse<distances>(s["distunits"], out var d)
           && d == distances.Feet) {
         CurrentState.multiplierdist = 3.2808399f;
         CurrentState.DistanceUnit = "ft";
@@ -52,7 +132,7 @@ public static class AppState {
         CurrentState.DistanceUnit = "m";
       }
 
-      if (s["altunits"] != null && System.Enum.TryParse<altitudes>(s["altunits"], out var a)
+      if (s["altunits"] != null && Enum.TryParse<altitudes>(s["altunits"], out var a)
           && a == altitudes.Feet) {
         CurrentState.multiplieralt = 3.2808399f;
         CurrentState.AltUnit = "ft";
@@ -61,7 +141,7 @@ public static class AppState {
         CurrentState.AltUnit = "m";
       }
 
-      if (s["speedunits"] != null && System.Enum.TryParse<speeds>(s["speedunits"], out var sp)) {
+      if (s["speedunits"] != null && Enum.TryParse<speeds>(s["speedunits"], out var sp)) {
         switch (sp) {
           case speeds.fps:
             CurrentState.multiplierspeed = 3.2808399f;
@@ -89,7 +169,6 @@ public static class AppState {
         CurrentState.SpeedUnit = "m/s";
       }
     } catch {
-
     }
   }
 }
