@@ -4,19 +4,20 @@ Bu belge, Aralık 2026 kapsamlı denetimi (backend uyumluluğu, kasma/performans
 
 ---
 
-## Faz A — Kısa Vade: Gerçek Donanım Doğrulaması ve Kalan Altyapı Temizliği (Öncelik: Yüksek)
+## Faz A — Kısa Vade: Altyapı Temizliği & Donanım Doğrulaması (Öncelik: Yüksek)
 
-1. **Gerçek Donanım (Cube Black / Pixhawk) & CI Doğrulaması**
+1. **Gerçek Donanım (Cube Black / Pixhawk) & CI Doğrulaması** *(Bekliyor — PR & donanım testi)*
    - `fix/audit-hardening` dalını `main`'e PR olarak açıp GitHub Actions matrisinde (`win-x64`, `linux-x64`, `osx-arm64`, `osx-x64`) derleme + test doğrulaması almak.
    - Gerçek Cube Black üzerinde USB bağlama/çıkarma, parametre indirme (MAVFTP + fallback), HUD/Harita kararlılığı, Accel/Compass kalibrasyonu ve arm'lı bağlantı kesme uyarısını doğrulamak.
-2. **`ConfigPlannerView` Ölü Ayarların Temizlenmesi veya Bağlanması**
-   - Şu an `Settings.Instance` içine yazılıp uygulama tarafından okunmayan ~32 ölü ayarı (harita önbelleği, HUD yazı tipi/renkleri, ses/uyarı tercihleri vb.) ya aktif olarak bağlamak ya da kullanıcıyı yanıltmamak için UI'dan kaldırmak.
-3. **Arka Plan `DispatcherTimer` & Yaşam Döngüsü Optimizasyonu**
-   - `MainWindow.axaml` içinde açılışta oluşturulan tüm ekranların (FlightData, FlightPlanner, Setup, Config, Simulation, Help) yalnızca aktif sekmedeyken timer çalıştırmasını sağlamak (`IsEffectivelyVisible` veya `IActivatableViewModel` sözleşmesiyle).
-   - Açılışta iki kez oluşturulan `ConfigParamLoadingViewModel` örneğini tekilleştirmek.
-4. **Harita (`FlightPlannerMap`) Sürükleme & Yeniden Çizim Optimizasyonu**
-   - Waypoint sürüklerken oluşan 3×–41× gereksiz yeniden çizimleri throttle/debounce ile 60 Hz altına indirmek.
-   - Büyük görevlerde ve uzun telemetri izlerinde O(N²) track/poligon kurulumunu artımlı güncellemeye çevirmek.
+2. **`ConfigPlannerView` Ayarlarının Canlı Bağlanması** *(Tamamlandı)*
+   - `NUM_tracklength`, `CHK_maprotation`, `CHK_hudshow`, `hudcolor`, `CHK_resetapmonconnect`, `CHK_rtsresetesp32`, `loadwpsonconnect`, `Params_BG`, `displayview` (Basic/Advanced), `SlowMachine`, `CHK_disttohomeflightdata`, `mapicondesc`, `speechenable` canlı geçişi, eksik sesli uyarılar ve kanonik `MAVLink_gcssysid` bağlandı.
+   - WinForms'a özgü `CHK_GDIPlus` kaldırıldı; harici akış gerektiren port edilmemiş seçenekler (`Show Airports`, `Show TFR`, `Enable ADSB`, `Password Protect`, `Secondary Style`, `Map Cache`, `Beta Updates`) kullanıcıyı yanıltmamak için pasifleştirildi.
+3. **Arka Plan `DispatcherTimer` & Yaşam Döngüsü Optimizasyonu** *(Tamamlandı)*
+   - `BackstageViewModel` altındaki tüm timer kullanan sayfalar (12 sayfa + `ConfigParamLoadingViewModel`) `IBackstageLifecycle` ile yalnızca aktif sekme ve aktif sayfadayken çalışır hâle getirildi.
+   - `SetupViewModel` ve `ConfigViewModel` arasında çift oluşturulan `ConfigParamLoadingViewModel` tekilleştirildi; `Dialogs.ShowOwned<T>` ownersız kapanış sonucu ve `LogBrowseView` ağaç seçim güncellemesi düzeltildi.
+4. **Harita (`FlightPlannerMap` & `MapView`) Sürükleme & Track Optimizasyonu** *(Tamamlandı)*
+   - Waypoint ve grup sürüklemedeki 3×–41× döngüsel yeniden çizim `MoveWaypointsBatch` + 60 Hz (`16 ms`) throttle ile 1×/frame'e indirildi.
+   - `MapView` track tamponu `Queue<Coordinate>` halka tamponuna geçirildi ve `NUM_tracklength` ayarına bağlandı.
 
 ---
 

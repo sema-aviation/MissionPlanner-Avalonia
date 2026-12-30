@@ -246,4 +246,103 @@ public class AuditRegressionTests {
     win.UpdateLayout();
     win.Close();
   }
+
+  [AvaloniaFact]
+  public void HudControl_ResolveHudColor_parses_named_and_falls_back_to_white() {
+    Assert.Equal(Avalonia.Media.Colors.Cyan, HudControl.ResolveHudColor("Cyan"));
+    Assert.Equal(Avalonia.Media.Colors.Yellow, HudControl.ResolveHudColor("Yellow"));
+    Assert.Equal(Avalonia.Media.Colors.White, HudControl.ResolveHudColor("not-a-color"));
+    Assert.Equal(Avalonia.Media.Colors.White, HudControl.ResolveHudColor(null));
+  }
+
+  [Fact]
+  public void MapView_FormatVehicleTooltip_handles_NaN_and_substitutes_tokens() {
+    var cs = new MissionPlanner.CurrentState {
+      alt = float.NaN,
+      airspeed = float.PositiveInfinity,
+      satcount = 12,
+      gpshdop = 0.8f,
+      battery_voltage = 16.4f,
+    };
+    var text = MapView.FormatVehicleTooltip(
+        "{alt}{altunit} {airspeed}{speedunit} Sats:{satcount} HDOP:{gpshdop} Volts:{battery_voltage}",
+        cs);
+    Assert.Contains("0.0", text);
+    Assert.Contains("Sats:12", text);
+    Assert.Contains("HDOP:0.8", text);
+    Assert.Contains("Volts:16.4", text);
+    Assert.DoesNotContain("NaN", text);
+    Assert.DoesNotContain("Infinity", text);
+  }
+
+  [Fact]
+  public void FlightPlannerViewModel_MoveWaypointsBatch_coalesces_WaypointsChanged() {
+    using var vm = new FlightPlannerViewModel();
+    for (int i = 0; i < 10; i++) {
+      vm.AddWaypointAt(40.0 + i * 0.001, 29.0 + i * 0.001);
+    }
+
+    int changedCount = 0;
+    vm.WaypointsChanged += () => changedCount++;
+
+    var moves = vm.Waypoints
+        .Select((w, i) => (w.Seq, 41.0 + (i + 1) * 0.001, 30.0 + (i + 1) * 0.001))
+        .ToList();
+
+    vm.MoveWaypointsBatch(moves, notifyMap: false);
+    Assert.Equal(0, changedCount);
+    Assert.Equal(41.001, vm.Waypoints[0].Lat, 5);
+    Assert.Equal(30.010, vm.Waypoints[9].Lng, 5);
+
+    vm.MoveWaypointsBatch(moves, notifyMap: true);
+    Assert.Equal(1, changedCount);
+
+    vm.MoveWaypoint(vm.Waypoints[0].Seq, 42.5, 31.5, notifyMap: false);
+    Assert.Equal(1, changedCount);
+    Assert.Equal(42.5, vm.Waypoints[0].Lat, 5);
+  }
+
+  [AvaloniaFact]
+  [Obsolete]
+  public void MainWindowViewModel_shares_single_ParamLoading_and_honors_Basic_displayview() {
+    string? prevLayout = MissionPlanner.Utilities.Settings.Instance["displayview"];
+    try {
+      MissionPlanner.Utilities.Settings.Instance["displayview"] = "Advanced";
+      using var main = new MainWindowViewModel();
+      Assert.Same(main.Setup.ParamLoading, main.Config.ParamLoading);
+
+      var advPage = main.Config.Pages.First(p => p.IsAdvanced && !p.RequiresConnection);
+      Assert.True(advPage.Visible);
+
+      MissionPlanner.Utilities.Settings.Instance["displayview"] = "Basic";
+      AppState.NotifyPlannerSettingChanged("displayview");
+      Assert.False(advPage.Visible);
+
+      MissionPlanner.Utilities.Settings.Instance["displayview"] = "Advanced";
+      AppState.NotifyPlannerSettingChanged("displayview");
+      Assert.True(advPage.Visible);
+    } finally {
+      MissionPlanner.Utilities.Settings.Instance["displayview"] = prevLayout ?? "Advanced";
+      AppState.NotifyPlannerSettingChanged("displayview");
+    }
+  }
+
+  [Fact]
+  public void ConfigPlannerViewModel_updates_Speech_Enabled_and_canonical_GcsSysId_live() {
+    bool prevSpeech = MissionPlannerAvalonia.Services.Speech.Enabled;
+    int prevGcs = AppState.ReadGcsSysId();
+    try {
+      var vm = new MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView.ConfigPlannerViewModel();
+      vm.EnableSpeech = !prevSpeech;
+      Assert.Equal(vm.EnableSpeech, MissionPlannerAvalonia.Services.Speech.Enabled);
+
+      vm.GcsId = 250;
+      Assert.Equal((byte)250, MissionPlanner.MAVLinkInterface.gcssysid);
+      Assert.Equal(250, AppState.ReadGcsSysId());
+    } finally {
+      MissionPlannerAvalonia.Services.Speech.Enabled = prevSpeech;
+      MissionPlanner.Utilities.Settings.Instance["speechenable"] = prevSpeech.ToString();
+      AppState.SetGcsSysId(prevGcs);
+    }
+  }
 }
