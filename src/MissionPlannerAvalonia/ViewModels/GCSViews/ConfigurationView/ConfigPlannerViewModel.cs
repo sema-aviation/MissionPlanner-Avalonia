@@ -282,15 +282,15 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   }
 
   [RelayCommand]
-  private void RerequestParams() {
-    if (_comPort.BaseStream?.IsOpen != true) {
+  private async System.Threading.Tasks.Task RerequestParams() {
+    if (!AppState.IsConnected) {
       return;
     }
 
     try {
-      _comPort.getParamList();
-    } catch {
-
+      await System.Threading.Tasks.Task.Run(() => _comPort.getParamList());
+    } catch (System.Exception ex) {
+      await Services.Dialogs.Alert("Parameters", "Failed to re-request parameters: " + ex.Message);
     }
   }
 
