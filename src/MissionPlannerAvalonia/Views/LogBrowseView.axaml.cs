@@ -26,6 +26,7 @@ public partial class LogBrowseView : UserControl {
     ErrBtn.Click += (s, e) => OnOverlay("ERR", "Subsys", ScottPlot.Colors.Red);
     EvBtn.Click += (s, e) => OnOverlay("EV", "Id", ScottPlot.Colors.Cyan);
     GridToggle.IsCheckedChanged += OnGridToggle;
+    MsgTree.SelectionChanged += OnTreeSelectionChanged;
     Plot.PointClicked += OnPlotPointClicked;
     RowsGrid.SelectionChanged += OnRowSelected;
     ExportCsvBtn.Click += OnExportCsv;
@@ -113,6 +114,24 @@ public partial class LogBrowseView : UserControl {
       (scale == 1 && offset == 0)
           ? string.Empty
           : $" [×{scale:0.###}{(offset >= 0 ? "+" : "")}{offset:0.###}]";
+
+  private void OnTreeSelectionChanged(object? sender, SelectionChangedEventArgs e) {
+    if (Vm is not { } vm) {
+      return;
+    }
+    string? prevType = vm.SelectedType;
+    if (MsgTree.SelectedItem is LogTypeNode t) {
+      vm.SelectedType = t.Type;
+      vm.SelectedField = null;
+    } else if (MsgTree.SelectedItem is LogFieldNode f) {
+      vm.SelectedType = f.Type;
+      vm.SelectedField = f.Field;
+    }
+    if (GridToggle.IsChecked == true && !string.IsNullOrEmpty(vm.SelectedType)
+        && !string.Equals(prevType, vm.SelectedType, StringComparison.Ordinal)) {
+      _ = LoadGridRowsAsync(vm, vm.SelectedType);
+    }
+  }
 
   private void OnTreeDoubleTapped(object? sender, RoutedEventArgs e) {
     if (MsgTree.SelectedItem is LogFieldNode f) {
@@ -223,24 +242,36 @@ public partial class LogBrowseView : UserControl {
     vm.Status = $"{type}: {marks.Count} markers.";
   }
 
-  private async void OnGridToggle(object? sender, RoutedEventArgs e) {
+  private void OnGridToggle(object? sender, RoutedEventArgs e) {
     if (GridToggle.IsChecked == true && Vm is { SelectedType: { } type } vm) {
-      vm.Busy = true;
-      try {
-        var (columns, rows) = await Task.Run(() => vm.ReadRows(type));
-        _gridColumns = columns;
-        RowsGrid.Columns.Clear();
-        for (int c = 0; c < columns.Count; c++) {
-          int idx = c;
-          RowsGrid.Columns.Add(new DataGridTextColumn {
-            Header = columns[c],
-            Binding = new Avalonia.Data.Binding($"[{idx}]"),
-          });
-        }
-        RowsGrid.ItemsSource = rows;
-      } catch (Exception ex) {
-        vm.Status = $"Failed to load rows: {ex.Message}";
-      } finally {
+      _ = LoadGridRowsAsync(vm, type);
+    }
+  }
+
+  private int _gridLoadVersion;
+
+  private async Task LoadGridRowsAsync(LogBrowseViewModel vm, string type) {
+    int version = ++_gridLoadVersion;
+    vm.Busy = true;
+    try {
+      var (columns, rows) = await Task.Run(() => vm.ReadRows(type));
+      if (version != _gridLoadVersion) {
+        return;
+      }
+      _gridColumns = columns;
+      RowsGrid.Columns.Clear();
+      for (int c = 0; c < columns.Count; c++) {
+        int idx = c;
+        RowsGrid.Columns.Add(new DataGridTextColumn {
+          Header = columns[c],
+          Binding = new Avalonia.Data.Binding($"[{idx}]"),
+        });
+      }
+      RowsGrid.ItemsSource = rows;
+    } catch (Exception ex) {
+      vm.Status = $"Failed to load rows: {ex.Message}";
+    } finally {
+      if (version == _gridLoadVersion) {
         vm.Busy = false;
       }
     }

@@ -38,7 +38,7 @@ public static class Dialogs {
     var w = Frame(title, panel);
     foreach (var label in labels) {
       var b = new Button { Content = label, MinWidth = 80 };
-      b.Click += (_, _) => w.Close(label);
+      b.Click += (_, _) => CloseWithResult(w, label);
       row.Children.Add(b);
     }
     panel.Children.Add(row);
@@ -131,8 +131,8 @@ public static class Dialogs {
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     panel.Children.Add(Buttons(ok, cancel));
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(box.Text);
-    cancel.Click += (_, _) => w.Close((string?)null);
+    ok.Click += (_, _) => CloseWithResult(w, box.Text);
+    cancel.Click += (_, _) => CloseWithResult<string?>(w, null);
     return ShowOwned<string?>(w);
   }
 
@@ -152,8 +152,8 @@ public static class Dialogs {
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     panel.Children.Add(Buttons(ok, cancel));
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(true);
-    cancel.Click += (_, _) => w.Close(false);
+    ok.Click += (_, _) => CloseWithResult(w, true);
+    cancel.Click += (_, _) => CloseWithResult(w, false);
     if (!await ShowOwned<bool>(w)) {
       return null;
     }
@@ -176,7 +176,7 @@ public static class Dialogs {
     var w = Frame(title, panel);
     foreach (var (label, result) in btns) {
       var b = new Button { Content = label, MinWidth = 80, IsDefault = result };
-      b.Click += (_, _) => w.Close(result);
+      b.Click += (_, _) => CloseWithResult(w, result);
       row.Children.Add(b);
     }
     panel.Children.Add(row);
@@ -191,8 +191,8 @@ public static class Dialogs {
     var ok = new Button { Content = "OK", MinWidth = 80, IsDefault = true };
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(true);
-    cancel.Click += (_, _) => w.Close(false);
+    ok.Click += (_, _) => CloseWithResult(w, true);
+    cancel.Click += (_, _) => CloseWithResult(w, false);
     panel.Children.Add(Buttons(ok, cancel));
     var ok2 = await ShowOwned<bool>(w);
     return (ok2, chk.IsChecked == true);
@@ -211,6 +211,11 @@ public static class Dialogs {
     return row;
   }
 
+  private static void CloseWithResult<T>(Window w, T result) {
+    w.Tag = result;
+    w.Close(result);
+  }
+
   private static Task<T> ShowOwned<T>(Window w) {
     var owner = Owner;
     if (owner != null) {
@@ -218,7 +223,7 @@ public static class Dialogs {
     }
     var tcs = new TaskCompletionSource<T>();
     w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
-    w.Closed += (_, _) => tcs.TrySetResult(default!);
+    w.Closed += (_, _) => tcs.TrySetResult(w.Tag is T v ? v : default!);
     w.Show();
     return tcs.Task;
   }

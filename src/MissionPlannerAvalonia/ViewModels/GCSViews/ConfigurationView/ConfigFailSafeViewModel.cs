@@ -9,7 +9,7 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigFailSafeViewModel : ParamPageBase, IDisposable {
+public partial class ConfigFailSafeViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private static readonly IBrush _normalBrush = new SolidColorBrush(Color.Parse("#94C11F"));
   private static readonly IBrush _throttleLowBrush = Brushes.Red;
 
@@ -91,8 +91,14 @@ public partial class ConfigFailSafeViewModel : ParamPageBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
+  }
+
+  public void OnActivated() {
+    Pump();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   private ParamField FG(ObservableCollection<ParamField> group, string name, string? kind = null) {
     var f = F(name, kind);

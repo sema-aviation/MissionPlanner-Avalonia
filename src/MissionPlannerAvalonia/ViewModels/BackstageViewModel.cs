@@ -88,19 +88,25 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
   private ViewModelBase? _currentContent;
 
   private readonly string? _persistKey;
+  private readonly bool _ownsParamLoading;
   private bool _screenActive;
   private bool _disposed;
 
-  public GCSViews.ConfigurationView.ConfigParamLoadingViewModel ParamLoading { get; } = new();
+  public GCSViews.ConfigurationView.ConfigParamLoadingViewModel ParamLoading { get; }
 
   [ObservableProperty]
   private bool _showParamLoading;
 
   private readonly DispatcherTimer _paramLoadTimer;
 
-  protected BackstageViewModel(string? persistKey = null) {
+  protected BackstageViewModel(
+      string? persistKey = null,
+      GCSViews.ConfigurationView.ConfigParamLoadingViewModel? sharedParamLoading = null) {
     _persistKey = persistKey;
+    _ownsParamLoading = sharedParamLoading == null;
+    ParamLoading = sharedParamLoading ?? new GCSViews.ConfigurationView.ConfigParamLoadingViewModel();
     AppState.ConnectionChanged += OnConnectionChanged;
+    AppState.PlannerSettingChanged += OnPlannerSettingChanged;
     _paramLoadTimer = new DispatcherTimer {
       Interval = TimeSpan.FromMilliseconds(300),
     };
@@ -118,15 +124,28 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
     }
     _screenActive = active;
     if (active) {
+      ParamLoading.OnActivated();
       _paramLoadTimer.Start();
       if (SelectedPage?.CreatedContent is IBackstageLifecycle lc) {
         lc.OnActivated();
       }
     } else {
       _paramLoadTimer.Stop();
+      ParamLoading.OnDeactivated();
       if (SelectedPage?.CreatedContent is IBackstageLifecycle lc) {
         lc.OnDeactivated();
       }
+    }
+  }
+
+  private void OnPlannerSettingChanged(string key) {
+    if (_disposed || key != "displayview") {
+      return;
+    }
+    if (Dispatcher.UIThread.CheckAccess()) {
+      RefreshVisibility();
+    } else {
+      Dispatcher.UIThread.Post(RefreshVisibility);
     }
   }
 
@@ -146,8 +165,18 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
       return;
     }
     bool connected = AppState.IsConnected;
+    bool basicLayout = false;
+    try {
+      basicLayout = string.Equals(
+          MissionPlanner.Utilities.Settings.Instance["displayview"],
+          "Basic",
+          StringComparison.OrdinalIgnoreCase);
+    } catch {
+    }
     foreach (var p in Pages) {
-      bool vis = (!p.RequiresConnection || connected) && (p.VisibleWhen?.Invoke() ?? true);
+      bool vis = (!p.RequiresConnection || connected)
+          && (!p.IsAdvanced || !basicLayout)
+          && (p.VisibleWhen?.Invoke() ?? true);
 
       p.Visible = vis && (p.Group?.IsExpanded ?? true);
     }
@@ -243,7 +272,10 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
     _disposed = true;
     _paramLoadTimer.Stop();
     AppState.ConnectionChanged -= OnConnectionChanged;
-    ParamLoading.Dispose();
+    AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
+    if (_ownsParamLoading) {
+      ParamLoading.Dispose();
+    }
     foreach (var p in Pages) {
       p.DisposeContent();
     }

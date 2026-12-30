@@ -7,13 +7,15 @@ using CommunityToolkit.Mvvm.Input;
 namespace MissionPlannerAvalonia.ViewModels;
 
 public partial class MainWindowViewModel : ViewModelBase, IDisposable {
+  private readonly GCSViews.ConfigurationView.ConfigParamLoadingViewModel _sharedParamLoading = new();
+
   public ConnectionViewModel Connection { get; } = new();
 
   public FlightDataViewModel FlightData { get; } = new();
   public FlightPlannerViewModel FlightPlanner { get; } = new();
-  public SetupViewModel Setup { get; } = new();
+  public SetupViewModel Setup { get; }
   [Obsolete]
-  public ConfigViewModel Config { get; } = new();
+  public ConfigViewModel Config { get; }
   public SimulationViewModel Simulation { get; }
   public HelpViewModel Help { get; } = new();
 
@@ -26,7 +28,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
   private readonly Action _onRequestFlightData;
   private bool _disposed;
 
+  [Obsolete]
   public MainWindowViewModel() {
+    Setup = new SetupViewModel(_sharedParamLoading);
+    Config = new ConfigViewModel(_sharedParamLoading);
     Simulation = new SimulationViewModel(Connection);
     _currentScreen = FlightData;
     FlightData.IsActive = true;
@@ -94,8 +99,10 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
     Simulation.RequestFlightData -= _onRequestFlightData;
     Simulation.Dispose();
     FlightData.Dispose();
+    FlightPlanner.Dispose();
     Setup.Dispose();
     Config.Dispose();
+    _sharedParamLoading.Dispose();
     Connection.Dispose();
   }
 }

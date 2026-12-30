@@ -9,7 +9,7 @@ using MissionPlannerAvalonia.Controls;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
+public partial class ConfigCompassMotViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
   private LivePlot? _plot;
@@ -20,6 +20,14 @@ public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
     _timer.Tick += (_, _) => PumpMessages();
   }
+
+  public void OnActivated() {
+    if (_inCompassMot) {
+      _timer.Start();
+    }
+  }
+
+  public void OnDeactivated() => _timer.Stop();
 
   public string Instructions =>
       "Measures interference on the compass from the motors. REMOVE ALL PROPELLERS, secure the "

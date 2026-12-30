@@ -5,7 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigRangeFinderViewModel : ParamPageBase, IDisposable {
+public partial class ConfigRangeFinderViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private readonly DispatcherTimer _timer;
 
   [ObservableProperty]
@@ -47,8 +47,14 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
     _timer.Tick += (_, _) => Tick();
+  }
+
+  public void OnActivated() {
+    Tick();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   protected override void OnRefreshed() {
     Setup();
