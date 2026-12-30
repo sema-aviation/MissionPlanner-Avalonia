@@ -23,8 +23,10 @@ public partial class FlightPlannerView : UserControl {
   [Obsolete]
   public FlightPlannerView() {
     InitializeComponent();
-    Map.WaypointDragMoved += OnWaypointDragged;
-    Map.WaypointDragCommitted += OnWaypointDragged;
+    Map.WaypointDragMoved += OnWaypointDragMoved;
+    Map.WaypointDragCommitted += OnWaypointDragCommitted;
+    Map.WaypointsBatchMoved += OnWaypointsBatchMoved;
+    Map.WaypointsBatchCommitted += OnWaypointsBatchCommitted;
     Map.MapClicked += OnMapClicked;
     Map.MidpointInsertRequested += (afterSeq, lat, lng) =>
         Vm?.InsertWaypointAfterSeq(afterSeq, lat, lng);
@@ -321,7 +323,17 @@ public partial class FlightPlannerView : UserControl {
         Vm.WpRadius, Vm.LoiterRadius);
   }
 
-  private void OnWaypointDragged(int seq, double lat, double lng) => Vm?.MoveWaypoint(seq, lat, lng);
+  private void OnWaypointDragMoved(int seq, double lat, double lng) =>
+      Vm?.MoveWaypoint(seq, lat, lng, notifyMap: false);
+
+  private void OnWaypointDragCommitted(int seq, double lat, double lng) =>
+      Vm?.MoveWaypoint(seq, lat, lng, notifyMap: true);
+
+  private void OnWaypointsBatchMoved(IReadOnlyList<(int Seq, double Lat, double Lng)> moves) =>
+      Vm?.MoveWaypointsBatch(moves, notifyMap: false);
+
+  private void OnWaypointsBatchCommitted(IReadOnlyList<(int Seq, double Lat, double Lng)> moves) =>
+      Vm?.MoveWaypointsBatch(moves, notifyMap: true);
 
   private void OnMapTypeChanged(object? sender, SelectionChangedEventArgs e) {
     if (Vm != null) {

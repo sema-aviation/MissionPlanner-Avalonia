@@ -14,9 +14,11 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
-public partial class FlightPlannerViewModel : ViewModelBase {
+public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _recomputing;
+  private bool _wasConnected;
+  private bool _disposed;
 
   public event Action? WaypointsChanged;
 
@@ -41,6 +43,47 @@ public partial class FlightPlannerViewModel : ViewModelBase {
       _verifyHeight = s.GetBoolean("fpverifyheight", false);
     } catch {
 
+    }
+    _wasConnected = AppState.IsConnected;
+    AppState.ConnectionChanged += OnConnectionChanged;
+  }
+
+  private void OnConnectionChanged() {
+    if (_disposed) {
+      return;
+    }
+    bool connected = AppState.IsConnected;
+    bool newlyConnected = connected && !_wasConnected;
+    _wasConnected = connected;
+    if (!newlyConnected) {
+      return;
+    }
+    try {
+      if (!Settings.Instance.GetBoolean("loadwpsonconnect", false)) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    Dispatcher.UIThread.Post(async () => {
+      try {
+        if (!_disposed && AppState.IsConnected) {
+          await ReadWaypoints();
+        }
+      } catch {
+      }
+    });
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    AppState.ConnectionChanged -= OnConnectionChanged;
+    Waypoints.CollectionChanged -= OnWaypointsCollectionChanged;
+    foreach (var r in Waypoints) {
+      r.PropertyChanged -= OnRowChanged;
     }
   }
 
@@ -843,12 +886,56 @@ public partial class FlightPlannerViewModel : ViewModelBase {
     return h.currenttype == srtm.tiletype.invalid ? 0 : h.alt * CurrentState.multiplieralt;
   }
 
-  public void MoveWaypoint(int seq, double lat, double lng) {
+  public void MoveWaypoint(int seq, double lat, double lng, bool notifyMap = true) {
     var row = Waypoints.FirstOrDefault(r => r.Seq == seq);
     if (row == null) {
       return;
     }
 
+    bool prev = _recomputing;
+    _recomputing = true;
+    try {
+      ApplyWaypointMove(row, lat, lng);
+    } finally {
+      _recomputing = prev;
+    }
+
+    RecomputeGrid();
+    if (notifyMap) {
+      WaypointsChanged?.Invoke();
+    }
+  }
+
+  public void MoveWaypointsBatch(IReadOnlyList<(int Seq, double Lat, double Lng)> moves,
+      bool notifyMap = true) {
+    if (moves.Count == 0) {
+      return;
+    }
+
+    bool prev = _recomputing;
+    _recomputing = true;
+    bool any = false;
+    try {
+      foreach (var (seq, lat, lng) in moves) {
+        var row = Waypoints.FirstOrDefault(r => r.Seq == seq);
+        if (row != null) {
+          ApplyWaypointMove(row, lat, lng);
+          any = true;
+        }
+      }
+    } finally {
+      _recomputing = prev;
+    }
+
+    if (any) {
+      RecomputeGrid();
+      if (notifyMap) {
+        WaypointsChanged?.Invoke();
+      }
+    }
+  }
+
+  private void ApplyWaypointMove(WpRow row, double lat, double lng) {
     if (VerifyHeight
         && (MAVLink.MAV_FRAME)row.Frame != MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT) {
       var oldT = srtm.getAltitude(row.Lat, row.Lng);
