@@ -239,18 +239,25 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
   private bool CanBootloaderUpdate() => !Busy && _comPort.BaseStream?.IsOpen == true;
 
-  private APFirmware.FirmwareInfo? SelectFirmware(
-      string mavType, APFirmware.RELEASE_TYPES reltype, int boardId, int fwMaxSize) {
-    if (APFirmware.Manifest?.Firmware == null) {
-      return null;
-    }
-
-    var candidates = APFirmware.Manifest.Firmware
+  internal static APFirmware.FirmwareInfo? SelectFirmwareFromList(
+      IEnumerable<APFirmware.FirmwareInfo> all,
+      string mavType,
+      APFirmware.RELEASE_TYPES reltype,
+      int boardId,
+      int fwMaxSize) {
+    var candidates = all
       .Where(a => a.MavType == mavType)
       .Where(a => a.MavFirmwareVersionType == reltype.ToString())
       .Where(a => a.Format == "apj")
       .Where(a => a.BoardId == boardId || (boardId == 33 && a.BoardId == 9))
+      // Never flash SITL-on-hardware or DroneCAN peripheral variants onto a flight controller.
+      .Where(a => a.Platform == null
+          || (!a.Platform.Contains("SimOnHardWare", StringComparison.OrdinalIgnoreCase)
+              && !a.Platform.Contains("periph", StringComparison.OrdinalIgnoreCase)))
       .OrderByDescending(a => a.MavFirmwareVersion)
+      // Prefer standard platform builds (e.g. CubeOrange, CubeOrangePlus) over specialized suffixes (-bdshot, -heli).
+      .ThenBy(a => a.Platform?.Contains('-') == true ? 1 : 0)
+      .ThenBy(a => a.Platform?.Length ?? int.MaxValue)
       .ToList();
 
     if (boardId == 9 && fwMaxSize > 0) {
@@ -263,6 +270,14 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     }
 
     return candidates.FirstOrDefault();
+  }
+
+  private APFirmware.FirmwareInfo? SelectFirmware(
+      string mavType, APFirmware.RELEASE_TYPES reltype, int boardId, int fwMaxSize) {
+    if (APFirmware.Manifest?.Firmware == null) {
+      return null;
+    }
+    return SelectFirmwareFromList(APFirmware.Manifest.Firmware, mavType, reltype, boardId, fwMaxSize);
   }
 
   private (int BoardId, int FwMaxSize)? DetectBoard() {

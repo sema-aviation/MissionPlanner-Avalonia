@@ -311,27 +311,75 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
     var type = CurrentMissionType;
     Status = $"Reading {MissionType.ToLowerInvariant()}…";
     try {
-      var rows = await Task.Run(async () => {
-        var list = new List<WpRow>();
-        if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
-          ushort count = _comPort.getWPCount(type);
-          for (ushort i = 0; i < count; i++) {
-            list.Add(WpRow.From(i, _comPort.getWP(i, type)));
-          }
-        } else {
-
-          var locs = await mav_mission.download(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type);
-          for (int i = 0; i < locs.Count; i++) {
-            list.Add(WpRow.From(i, locs[i]));
-          }
-        }
-        return list;
-      });
+      var locs = await AppState.RunMavCommandAsync(async () =>
+          await mav_mission.download(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type)
+              .ConfigureAwait(false)).Unwrap();
+      var (home, rows) = UnpackDownloadedMission(type, locs, CurrentState.multiplieralt);
+      if (home is { } h) {
+        HomeLat = h.Lat;
+        HomeLng = h.Lng;
+        HomeAlt = h.Alt;
+      }
       Replace(rows);
       Status = $"Read {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
     } catch (Exception ex) {
       Status = "Read failed: " + ex.Message;
     }
+  }
+
+  internal static ((double Lat, double Lng, double Alt)? Home, List<WpRow> Rows)
+      UnpackDownloadedMission(
+          MAVLink.MAV_MISSION_TYPE type,
+          IReadOnlyList<Locationwp> locs,
+          float altMultiplier) {
+    float mult = altMultiplier > 0 && float.IsFinite(altMultiplier) ? altMultiplier : 1f;
+    var rows = new List<WpRow>();
+    (double Lat, double Lng, double Alt)? home = null;
+    int startIdx = 0;
+
+    // ArduPilot always stores Home at seq 0 for MAV_MISSION_TYPE.MISSION.
+    if (type == MAVLink.MAV_MISSION_TYPE.MISSION && locs.Count > 0) {
+      var h = locs[0];
+      home = (h.lat, h.lng, h.alt * mult);
+      startIdx = 1;
+    }
+
+    for (int i = startIdx; i < locs.Count; i++) {
+      var row = WpRow.From(rows.Count + 1, locs[i]);
+      row.Alt = locs[i].alt * mult;
+      rows.Add(row);
+    }
+    return (home, rows);
+  }
+
+  internal static List<Locationwp> BuildMissionUploadList(
+      MAVLink.MAV_MISSION_TYPE type,
+      IReadOnlyList<WpRow> rows,
+      double homeLat,
+      double homeLng,
+      double homeAlt,
+      float altMultiplier) {
+    float mult = altMultiplier > 0 && float.IsFinite(altMultiplier) ? altMultiplier : 1f;
+    var list = new List<Locationwp>(rows.Count + 1);
+
+    if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
+      // Upstream FlightPlanner always prepends Home (MAV_FRAME.GLOBAL) at seq 0 so ArduPilot
+      // never skips the user's first waypoint (e.g. TAKEOFF / WP1).
+      list.Add(new Locationwp {
+        id = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+        frame = (byte)MAVLink.MAV_FRAME.GLOBAL,
+        lat = double.IsFinite(homeLat) ? homeLat : 0,
+        lng = double.IsFinite(homeLng) ? homeLng : 0,
+        alt = double.IsFinite(homeAlt) ? (float)(homeAlt / mult) : 0f,
+      });
+    }
+
+    foreach (var r in rows) {
+      var loc = r.ToLocationwp();
+      loc.alt = (float)(r.Alt / mult);
+      list.Add(loc);
+    }
+    return list;
   }
 
   [RelayCommand]
@@ -349,6 +397,15 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
       return;
     }
     if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
+      if (rows.Any(r => (MAVLink.MAV_FRAME)r.Frame == MAVLink.MAV_FRAME.GLOBAL)) {
+        bool confirmAbs = await Services.Dialogs.Confirm(
+            "Absolute Altitude",
+            "One or more waypoints use Absolute (AMSL) altitude. Continue uploading?");
+        if (!confirmAbs) {
+          Status = "Write cancelled.";
+          return;
+        }
+      }
       for (int a = 0; a < rows.Count; a++) {
         var cmd = (MAVLink.MAV_CMD)rows[a].Command;
         if (rows[a].Command < (ushort)MAVLink.MAV_CMD.LAST
@@ -363,22 +420,18 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
         }
       }
     }
+
+    var uploadList = BuildMissionUploadList(
+        type, rows, HomeLat, HomeLng, HomeAlt, CurrentState.multiplieralt);
     Status = $"Writing {rows.Count} {MissionType.ToLowerInvariant()} point(s)…";
     try {
-      await Task.Run(async () => {
+      await AppState.RunMavCommandAsync(async () => {
         if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
           WriteRadiusParams();
-          _comPort.setWPTotal((ushort)rows.Count, type);
-          for (int i = 0; i < rows.Count; i++) {
-            _comPort.setWP(rows[i].ToLocationwp(), (ushort)i,
-                (MAVLink.MAV_FRAME)rows[i].Frame, (byte)(i == 0 ? 1 : 0));
-          }
-          _comPort.setWPACK(type);
-        } else {
-          await mav_mission.upload(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type,
-              rows.Select(r => r.ToLocationwp()).ToList());
         }
-      });
+        await mav_mission.upload(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type,
+            uploadList).ConfigureAwait(false);
+      }).Unwrap();
       Status = $"Wrote {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
     } catch (Exception ex) {
       Status = "Write failed: " + ex.Message;
@@ -430,10 +483,10 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
                 "\t",
                 new[]
                 {
-                            i.ToString(),
+                            i.ToString(CultureInfo.InvariantCulture),
                             i == 0 ? "1" : "0",
-                            "3",
-                            ((int)w.Command).ToString(),
+                            w.Frame.ToString(CultureInfo.InvariantCulture),
+                            ((int)w.Command).ToString(CultureInfo.InvariantCulture),
                             F(w.P1),
                             F(w.P2),
                             F(w.P3),
@@ -466,6 +519,9 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
         rows.Add(
             new WpRow {
               Seq = int.Parse(t[0], CultureInfo.InvariantCulture),
+              Frame = byte.TryParse(t[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var fr)
+                  ? fr
+                  : (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
               Command = (ushort)int.Parse(t[3], CultureInfo.InvariantCulture),
               P1 = D(t[4]),
               P2 = D(t[5]),

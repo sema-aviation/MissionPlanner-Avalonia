@@ -118,6 +118,8 @@ public class HudControl : Control {
       AvaloniaProperty.Register<HudControl, double>(nameof(ThrottlePercent));
   public static readonly StyledProperty<bool> FailsafeProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(Failsafe));
+  public static readonly StyledProperty<bool> LinkLostProperty =
+      AvaloniaProperty.Register<HudControl, bool>(nameof(LinkLost));
   public static readonly StyledProperty<bool> SafetyActiveProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(SafetyActive));
   public static readonly StyledProperty<double> LinkQualityProperty =
@@ -302,6 +304,10 @@ public class HudControl : Control {
   public bool Failsafe {
     get => GetValue(FailsafeProperty);
     set => SetValue(FailsafeProperty, value);
+  }
+  public bool LinkLost {
+    get => GetValue(LinkLostProperty);
+    set => SetValue(LinkLostProperty, value);
   }
   public bool SafetyActive {
     get => GetValue(SafetyActiveProperty);
@@ -575,6 +581,7 @@ public class HudControl : Control {
         CurrentAmps2Property,
         ThrottlePercentProperty,
         FailsafeProperty,
+        LinkLostProperty,
         SafetyActiveProperty,
         LinkQualityProperty,
         DisplayBattery2Property,
@@ -805,6 +812,10 @@ public class HudControl : Control {
     if (SafetyActive) {
       DrawTextCenter(context, "SAFE", cx, ay, fontsize + 10, Brushes.Red);
       ay += fontsize + 16;
+    }
+    if (LinkLost && blink) {
+      DrawTextCenter(context, "NO HEARTBEAT", cx, ay, fontsize + 14, Brushes.Red);
+      ay += fontsize + 20;
     }
     if (Failsafe && blink) {
       DrawTextCenter(context, "FAILSAFE", cx, ay, fontsize + 16, Brushes.Red);

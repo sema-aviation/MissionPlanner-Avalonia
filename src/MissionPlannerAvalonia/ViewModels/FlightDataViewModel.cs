@@ -103,6 +103,11 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [ObservableProperty]
   private double _ekfStatus;
 
+  [ObservableProperty]
+  private bool _linkLost;
+
+  private MissionPlanner.ArduPilot.Firmwares? _modesFirmware;
+
   public ObservableCollection<string> Modes { get; } =
       new()
       {
@@ -122,6 +127,33 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
             "CRUISE",
             "CIRCLE",
       };
+
+  internal void RefreshModesForFirmware(MissionPlanner.ArduPilot.Firmwares fw) {
+    if (_modesFirmware == fw) {
+      return;
+    }
+    _modesFirmware = fw;
+    try {
+      var list = MissionPlanner.ArduPilot.Common.getModesList(fw);
+      if (list == null || list.Count == 0) {
+        return;
+      }
+      var names = list.Select(kv => kv.Value)
+          .Where(v => !string.IsNullOrWhiteSpace(v))
+          .Distinct(StringComparer.OrdinalIgnoreCase)
+          .ToList();
+      if (names.Count == 0) {
+        return;
+      }
+      string? prev = SelectedMode;
+      Modes.Clear();
+      foreach (var n in names) {
+        Modes.Add(n);
+      }
+      SelectedMode = (prev != null && Modes.Contains(prev)) ? prev : Modes[0];
+    } catch {
+    }
+  }
 
   [ObservableProperty]
   private string _selectedMode = "STABILIZE";
@@ -292,6 +324,11 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       Failsafe = cs.failsafe;
       SafetyActive = cs.safetyactive;
       LinkQuality = cs.linkqualitygcs;
+      var lastPkt = _comPort.MAV?.lastvalidpacket ?? DateTime.MinValue;
+      LinkLost = Connected
+          && lastPkt != DateTime.MinValue
+          && (DateTime.UtcNow - lastPkt).TotalSeconds > 4.0;
+      RefreshModesForFirmware(cs.firmware);
       TargetAlt = cs.targetalt;
       TargetSpeed = cs.targetairspeed;
 
@@ -1098,8 +1135,20 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     bool target = !Armed;
+    if (!target) {
+      var cs = _comPort.MAV?.cs;
+      bool airborne = cs != null && (cs.alt > 2.0 || cs.groundspeed > 2.0 || cs.airspeed > 4.0);
+      bool confirm = await Services.Dialogs.Confirm(
+          airborne ? "Confirm In-Flight Disarm" : "Confirm Disarm",
+          airborne
+              ? "WARNING: Vehicle appears to be AIRBORNE. Disarming may cut motor power! Disarm anyway?"
+              : "Disarm the vehicle now?");
+      if (!confirm) {
+        return;
+      }
+    }
     try {
-      bool ok = await Task.Run(() => _comPort.doARM(target, false));
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.doARM(target, false));
       Log($"{(target ? "Arm" : "Disarm")}: {(ok ? "ok" : "rejected")}");
     } catch (Exception ex) {
       Log($"{(target ? "Arm" : "Disarm")} failed: {ex.Message}");
@@ -1130,24 +1179,27 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
   }
 
+  private string ResolveModeName(string target) =>
+      Modes.FirstOrDefault(m => string.Equals(m, target, StringComparison.OrdinalIgnoreCase)) ?? target;
+
   [RelayCommand]
   [Obsolete]
   private Task QuickAuto() {
-    SelectedMode = "AUTO";
+    SelectedMode = ResolveModeName("AUTO");
     return SetMode();
   }
 
   [RelayCommand]
   [Obsolete]
   private Task QuickLoiter() {
-    SelectedMode = "LOITER";
+    SelectedMode = ResolveModeName("LOITER");
     return SetMode();
   }
 
   [RelayCommand]
   [Obsolete]
   private Task QuickRtl() {
-    SelectedMode = "RTL";
+    SelectedMode = ResolveModeName("RTL");
     return SetMode();
   }
 
@@ -1197,11 +1249,15 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     double v = ChangeSpeedValue;
+    float mult = MissionPlanner.CurrentState.multiplierspeed > 0
+        ? MissionPlanner.CurrentState.multiplierspeed
+        : 1f;
+    float speedMs = (float)(v / mult);
     try {
-      bool ok = await Task.Run(() =>
+      bool ok = await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_CHANGE_SPEED,
-              0, (float)v, 0, 0, 0, 0, 0));
-      Log(ok ? $"Change speed {v}" : $"Change speed {v} rejected");
+              0, speedMs, 0, 0, 0, 0, 0));
+      Log(ok ? $"Change speed {v} ({speedMs:0.1} m/s)" : $"Change speed {v} rejected");
     } catch (Exception ex) {
       Log($"Change speed failed: {ex.Message}");
     }
@@ -1490,15 +1546,23 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
 
   [Obsolete]
   private async Task GuidedGoto(double lat, double lng, double alt, string frame) {
+    float mult = MissionPlanner.CurrentState.multiplieralt > 0
+        ? MissionPlanner.CurrentState.multiplieralt
+        : 1f;
+    float altM = (float)(alt / mult);
     var wp = new MissionPlanner.Utilities.Locationwp {
       id = (ushort)MAVLink.MAV_CMD.WAYPOINT,
       lat = lat,
       lng = lng,
-      alt = (float)alt,
+      alt = altM,
       frame = FrameByte(frame),
     };
-    await Task.Run(() => _comPort.setGuidedModeWP(wp));
-    Log($"Fly to {lat:0.000000},{lng:0.000000} @ {alt} m ({frame})");
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.setGuidedModeWP(wp));
+      Log($"Fly to {lat:0.000000},{lng:0.000000} @ {alt} {MissionPlanner.CurrentState.AltUnit} ({frame})");
+    } catch (Exception ex) {
+      Log($"Fly to failed: {ex.Message}");
+    }
   }
 
   [Obsolete]
@@ -1520,9 +1584,9 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     var s = await Services.Dialogs.InputBox("Fly To Coords", "Enter lat;lng;alt");
     var p = s?.Split(';');
     if (p is not { Length: >= 3 }
-        || !double.TryParse(p[0], out var lat)
-        || !double.TryParse(p[1], out var lng)
-        || !double.TryParse(p[2], out var alt)) {
+        || !double.TryParse(p[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var lat)
+        || !double.TryParse(p[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var lng)
+        || !double.TryParse(p[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var alt)) {
       return;
     }
     await GuidedGoto(lat, lng, alt, "Relative");
@@ -1534,13 +1598,20 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     var s = await Services.Dialogs.InputBox("Point Camera Here", "Enter Target Alt (relative to home)", "0");
-    if (!float.TryParse(s, out var alt)) {
+    if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var alt)) {
       return;
     }
-    await Task.Run(() => _comPort.doCommandInt(Sysid, Compid, MAVLink.MAV_CMD.DO_SET_ROI,
-        0, 0, 0, 0, (int)(lat * 1e7), (int)(lng * 1e7), alt,
-        frame: MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT));
-    Log($"Camera ROI -> {lat:0.000000},{lng:0.000000}");
+    float mult = MissionPlanner.CurrentState.multiplieralt > 0
+        ? MissionPlanner.CurrentState.multiplieralt
+        : 1f;
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.doCommandInt(Sysid, Compid, MAVLink.MAV_CMD.DO_SET_ROI,
+          0, 0, 0, 0, (int)(lat * 1e7), (int)(lng * 1e7), alt / mult,
+          frame: MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT));
+      Log($"Camera ROI -> {lat:0.000000},{lng:0.000000}");
+    } catch (Exception ex) {
+      Log($"Camera ROI failed: {ex.Message}");
+    }
   }
 
   [Obsolete]
@@ -1548,8 +1619,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     if (!Connected) {
       return;
     }
-    await Task.Run(() => _comPort.setDigicamControl(true));
-    Log("Camera triggered");
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.setDigicamControl(true));
+      Log("Camera triggered");
+    } catch (Exception ex) {
+      Log($"Trigger camera failed: {ex.Message}");
+    }
   }
 
   public async Task SetHomeHere(double lat, double lng) {
@@ -1560,10 +1635,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    await Task.Run(() => _comPort.doCommandInt(Sysid, Compid, MAVLink.MAV_CMD.DO_SET_HOME,
-        0, 0, 0, 0, (int)(lat * 1e7), (int)(lng * 1e7), 0,
-        frame: MAVLink.MAV_FRAME.GLOBAL));
-    Log($"Home set -> {lat:0.000000},{lng:0.000000}");
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.doCommandInt(Sysid, Compid, MAVLink.MAV_CMD.DO_SET_HOME,
+          0, 0, 0, 0, (int)(lat * 1e7), (int)(lng * 1e7), 0,
+          frame: MAVLink.MAV_FRAME.GLOBAL));
+      Log($"Home set -> {lat:0.000000},{lng:0.000000}");
+    } catch (Exception ex) {
+      Log($"Set home failed: {ex.Message}");
+    }
   }
 
   [Obsolete]
@@ -1594,15 +1673,28 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     if (!Connected) {
       return;
     }
-    var s = await Services.Dialogs.InputBox("Takeoff", "Enter Takeoff Alt (m)", "5");
-    if (!float.TryParse(s, out var alt)) {
+    var s = await Services.Dialogs.InputBox(
+        "Takeoff", $"Enter Takeoff Alt ({MissionPlanner.CurrentState.AltUnit})", "5");
+    if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var alt) || alt <= 0) {
       return;
     }
-    await Task.Run(() => {
-      _comPort.setMode("GUIDED");
-      _comPort.doCommand(Sysid, Compid, MAVLink.MAV_CMD.TAKEOFF, 0, 0, 0, 0, 0, 0, alt);
-    });
-    Log($"Takeoff to {alt} m");
+    if (!await Services.Dialogs.Confirm(
+        "Confirm Takeoff",
+        $"Switch to GUIDED and command takeoff to {alt} {MissionPlanner.CurrentState.AltUnit}?")) {
+      return;
+    }
+    float mult = MissionPlanner.CurrentState.multiplieralt > 0
+        ? MissionPlanner.CurrentState.multiplieralt
+        : 1f;
+    try {
+      await AppState.RunMavCommandAsync(() => {
+        _comPort.setMode("GUIDED");
+        _comPort.doCommand(Sysid, Compid, MAVLink.MAV_CMD.TAKEOFF, 0, 0, 0, 0, 0, 0, alt / mult);
+      });
+      Log($"Takeoff to {alt} {MissionPlanner.CurrentState.AltUnit}");
+    } catch (Exception ex) {
+      Log($"Takeoff failed: {ex.Message}");
+    }
   }
 
   public async Task JumpToTag() {
@@ -1610,12 +1702,16 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     var s = await Services.Dialogs.InputBox("Jump To Tag", "Tag Id (0-65535)");
-    if (!ushort.TryParse(s, out var tag)) {
+    if (!ushort.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tag)) {
       return;
     }
-    await Task.Run(() => _comPort.doCommand(Sysid, Compid, MAVLink.MAV_CMD.DO_JUMP_TAG,
-        tag, 0, 0, 0, 0, 0, 0));
-    Log($"Jump to tag {tag}");
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.doCommand(Sysid, Compid, MAVLink.MAV_CMD.DO_JUMP_TAG,
+          tag, 0, 0, 0, 0, 0, 0));
+      Log($"Jump to tag {tag}");
+    } catch (Exception ex) {
+      Log($"Jump to tag failed: {ex.Message}");
+    }
   }
 
   [RelayCommand]
@@ -1626,14 +1722,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     var a = SelectedAction;
-    if (a is "Terminate_Flight" or "Do_Parachute" or "Preflight_Reboot_Shutdown") {
+    if (a is "Terminate_Flight" or "Do_Parachute" or "Preflight_Reboot_Shutdown" or "Engine_Stop") {
       bool ok = await Services.Dialogs.Confirm("Confirm Action", $"Send '{a}' to vehicle?");
       if (!ok) {
         return;
       }
     }
     try {
-      await Task.Run(() => RunAction(a));
+      await AppState.RunMavCommandAsync(() => RunAction(a));
       Log($"Action {a} sent");
     } catch (Exception ex) {
       Log($"Action {a} failed: {ex.Message}");
@@ -1691,8 +1787,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     ushort idx = (ushort)SetWpIndex;
-    await Task.Run(() => _comPort.setWPCurrent(_comPort.MAV.sysid, _comPort.MAV.compid, idx));
-    Log($"Set current WP {idx}");
+    try {
+      await AppState.RunMavCommandAsync(() => _comPort.setWPCurrent(_comPort.MAV.sysid, _comPort.MAV.compid, idx));
+      Log($"Set current WP {idx}");
+    } catch (Exception ex) {
+      Log($"Set WP {idx} failed: {ex.Message}");
+    }
   }
 
   [RelayCommand]
@@ -1713,10 +1813,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       Messages += "Not connected.\n";
       return;
     }
-    await Task.Run(() =>
-        _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_GO_AROUND,
-            0, 0, 0, 0, 0, 0, 0));
-    Log("Abort landing (go-around) sent");
+    try {
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_GO_AROUND,
+              0, 0, 0, 0, 0, 0, 0));
+      Log("Abort landing (go-around) sent");
+    } catch (Exception ex) {
+      Log($"Abort landing failed: {ex.Message}");
+    }
   }
 
   [ObservableProperty]
@@ -1736,10 +1840,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     int n = ServoNumber;
     int pwm = ServoPwm;
-    await Task.Run(() =>
-        _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_SET_SERVO,
-            n, pwm, 0, 0, 0, 0, 0));
-    Log($"Servo {n} -> {pwm} us");
+    try {
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_SET_SERVO,
+              n, pwm, 0, 0, 0, 0, 0));
+      Log($"Servo {n} -> {pwm} us");
+    } catch (Exception ex) {
+      Log($"Set servo {n} failed: {ex.Message}");
+    }
   }
 
   [RelayCommand]

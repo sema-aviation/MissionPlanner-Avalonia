@@ -59,6 +59,7 @@
           CurrentAmps2="{Binding BatCurrent2}"
           ThrottlePercent="{Binding ThrottlePercent}"
           Failsafe="{Binding Failsafe}"
+          LinkLost="{Binding LinkLost}"
           SafetyActive="{Binding SafetyActive}"
           LinkQuality="{Binding LinkQuality}"
           TargetAlt="{Binding TargetAlt}"
