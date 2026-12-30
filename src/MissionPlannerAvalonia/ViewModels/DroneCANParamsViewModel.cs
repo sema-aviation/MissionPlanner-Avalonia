@@ -92,6 +92,11 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    if (NodeId is < 1 or > 127) {
+      Status = "Node ID must be between 1 and 127.";
+      return;
+    }
+
     var node = (byte)NodeId;
     _node = node;
     IsBusy = true;
@@ -152,35 +157,52 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
     IsBusy = true;
     var node = _node.Value;
     int failed = 0;
+    var succeeded = new List<DroneCanParamRow>();
 
-    await Task.Run(() => {
-      foreach (var p in changed) {
-        try {
-          object value = double.TryParse(p.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)
-              ? d
-              : p.Value;
-          if (!can.SetParameter(node, p.Name, value)) {
+    try {
+      await Task.Run(() => {
+        foreach (var p in changed) {
+          try {
+            object value;
+            if (double.TryParse(p.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)) {
+              if (!double.IsFinite(d)) {
+                failed++;
+                continue;
+              }
+              value = d;
+            } else {
+              value = p.Value;
+            }
+            if (can.SetParameter(node, p.Name, value)) {
+              succeeded.Add(p);
+            } else {
+              failed++;
+            }
+          } catch {
             failed++;
           }
-        } catch {
-          failed++;
         }
+
+        if (succeeded.Count > 0) {
+          try {
+            can.SaveConfig(node);
+          } catch {
+          }
+        }
+      });
+
+      foreach (var p in succeeded) {
+        p.OriginalValue = p.Value;
       }
 
-      try {
-        can.SaveConfig(node);
-      } catch {
-      }
-    });
-
-    foreach (var p in changed) {
-      p.OriginalValue = p.Value;
+      Status = failed == 0
+          ? $"Wrote {succeeded.Count} parameter(s) and saved to flash."
+          : $"Wrote {succeeded.Count} parameter(s), {failed} failed.";
+    } catch (Exception ex) {
+      Status = "Write failed: " + ex.Message;
+    } finally {
+      IsBusy = false;
     }
-
-    Status = failed == 0
-        ? $"Wrote {changed.Count} parameter(s) and saved to flash."
-        : $"Wrote parameters with {failed} failure(s); saved to flash.";
-    IsBusy = false;
   }
 
   [RelayCommand]
@@ -215,18 +237,28 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    IsBusy = true;
     var node = _node.Value;
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Erase Node Parameters?",
+        $"Reset ALL parameters on DroneCAN node {node} to factory defaults?");
+    if (!confirmed) {
+      return;
+    }
+
+    IsBusy = true;
     bool ok = false;
-    await Task.Run(() => {
-      try {
-        ok = can.ExecuteOpCode(node, (byte)DroneCAN.DroneCAN.uavcan_protocol_param_ExecuteOpcode_req
-            .UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQ_OPCODE_ERASE);
-      } catch {
-      }
-    });
-    Status = ok ? "Erased parameters to defaults (node restart may be required)." : "Failed to erase.";
-    IsBusy = false;
+    try {
+      await Task.Run(() => {
+        try {
+          ok = can.ExecuteOpCode(node, (byte)DroneCAN.DroneCAN.uavcan_protocol_param_ExecuteOpcode_req
+              .UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQ_OPCODE_ERASE);
+        } catch {
+        }
+      });
+      Status = ok ? "Erased parameters to defaults (node restart may be required)." : "Failed to erase.";
+    } finally {
+      IsBusy = false;
+    }
   }
 
   public void ToggleFav(DroneCanParamRow row) {
@@ -243,10 +275,10 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
     ApplyFilter();
   }
 
-  public void LoadParamFile(string path) {
+  public async Task LoadParamFileAsync(string path) {
     Dictionary<string, double> fileParams;
     try {
-      fileParams = ParamFile.loadParamFile(path);
+      fileParams = await Task.Run(() => ParamFile.loadParamFile(path));
     } catch (Exception ex) {
       Status = "Failed to load: " + ex.Message;
       return;
@@ -254,7 +286,7 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
 
     int loaded = 0;
     foreach (var row in _all) {
-      if (fileParams.TryGetValue(row.Name, out var v)) {
+      if (fileParams.TryGetValue(row.Name, out var v) && double.IsFinite(v)) {
         row.Value = v.ToString(CultureInfo.InvariantCulture);
         loaded++;
       }
@@ -264,16 +296,17 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
     Status = $"Loaded {loaded} matching parameter value(s) from file (not yet written).";
   }
 
-  public void SaveParamFile(string path) {
+  public async Task SaveParamFileAsync(string path) {
     var table = new Hashtable();
     foreach (var row in _all) {
-      if (double.TryParse(row.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var v)) {
+      if (double.TryParse(row.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var v)
+          && double.IsFinite(v)) {
         table[row.Name] = v;
       }
     }
 
     try {
-      ParamFile.SaveParamFile(path, table);
+      await Task.Run(() => ParamFile.SaveParamFile(path, table));
       Status = $"Saved {table.Count} parameter(s) to file.";
     } catch (Exception ex) {
       Status = "Failed to save: " + ex.Message;
@@ -286,7 +319,7 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
     if (search.Length >= 2) {
       try {
         rx = new Regex(search.Replace("*", ".*").Replace("..*", ".*"),
-            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromMilliseconds(200));
       } catch {
         rx = null;
       }
@@ -298,9 +331,13 @@ public partial class DroneCANParamsViewModel : ViewModelBase, IDisposable {
         continue;
       }
 
-      if (rx != null &&
-          !rx.IsMatch(row.Name) && !rx.IsMatch(row.Value) && !rx.IsMatch(row.Min) &&
-          !rx.IsMatch(row.Max) && !rx.IsMatch(row.Default)) {
+      try {
+        if (rx != null &&
+            !rx.IsMatch(row.Name) && !rx.IsMatch(row.Value) && !rx.IsMatch(row.Min) &&
+            !rx.IsMatch(row.Max) && !rx.IsMatch(row.Default)) {
+          continue;
+        }
+      } catch (RegexMatchTimeoutException) {
         continue;
       }
 

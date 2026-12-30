@@ -11,7 +11,7 @@
   x:DataType="cv:ConfigAntennaTrackerParamViewModel"
   Background="{DynamicResource MpControlBg}"
 >
-  <ScrollViewer IsEnabled="{Binding IsArduTracker}">
+  <ScrollViewer>
     <StackPanel Margin="16" Spacing="10">
       <TextBlock Classes="pagetitle" Text="{Binding Title}" />
 
@@ -22,9 +22,11 @@
 
       <StackPanel Orientation="Horizontal" Spacing="8">
         <Button Content="Refresh Params" Command="{Binding RefreshCommand}" />
-        <Button Content="Write PIDS" Command="{Binding WritePidsCommand}" />
+        <Button Content="Write PIDS" Command="{Binding WritePidsCommand}" IsEnabled="{Binding IsArduTracker}" />
         <TextBlock Text="{Binding WriteStatus}" Foreground="{DynamicResource MpAccentBrush}" VerticalAlignment="Center" />
       </StackPanel>
+
+      <StackPanel Spacing="10" IsEnabled="{Binding IsArduTracker}">
 
       <Grid ColumnDefinitions="180,200,Auto" RowDefinitions="Auto,Auto,Auto,Auto" Margin="0,6,0,0">
         <TextBlock Grid.Row="0" Grid.Column="0" Classes="fieldlbl" Text="Orientation" VerticalAlignment="Center" Margin="0,0,8,4" />
@@ -183,6 +185,7 @@
           </StackPanel>
         </Border>
       </Grid>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

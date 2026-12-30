@@ -288,7 +288,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     }
 
     try {
-      await System.Threading.Tasks.Task.Run(() => _comPort.getParamList());
+      await AppState.RunMavCommandAsync(() => _comPort.getParamList());
     } catch (System.Exception ex) {
       await Services.Dialogs.Alert("Parameters", "Failed to re-request parameters: " + ex.Message);
     }
@@ -561,10 +561,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["CMB_rateattitude"] = value.ToString();
     _comPort.MAV.cs.rateattitude = value;
     CurrentState.rateattitudebackup = value;
-    if (_comPort.BaseStream?.IsOpen == true) {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.EXTRA1, value);
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.EXTRA2, value);
-    }
+    RequestStreamAsync(value, MAVLink.MAV_DATA_STREAM.EXTRA1, MAVLink.MAV_DATA_STREAM.EXTRA2);
   }
 
   partial void OnTelemPositionChanged(int value) {
@@ -572,9 +569,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["CMB_rateposition"] = value.ToString();
     _comPort.MAV.cs.rateposition = value;
     CurrentState.ratepositionbackup = value;
-    if (_comPort.BaseStream?.IsOpen == true) {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.POSITION, value);
-    }
+    RequestStreamAsync(value, MAVLink.MAV_DATA_STREAM.POSITION);
   }
 
   partial void OnTelemModeStatusChanged(int value) {
@@ -582,9 +577,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["CMB_ratestatus"] = value.ToString();
     _comPort.MAV.cs.ratestatus = value;
     CurrentState.ratestatusbackup = value;
-    if (_comPort.BaseStream?.IsOpen == true) {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.EXTENDED_STATUS, value);
-    }
+    RequestStreamAsync(value, MAVLink.MAV_DATA_STREAM.EXTENDED_STATUS);
   }
 
   partial void OnTelemRcChanged(int value) {
@@ -592,9 +585,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["CMB_raterc"] = value.ToString();
     _comPort.MAV.cs.raterc = value;
     CurrentState.ratercbackup = value;
-    if (_comPort.BaseStream?.IsOpen == true) {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, value);
-    }
+    RequestStreamAsync(value, MAVLink.MAV_DATA_STREAM.RC_CHANNELS);
   }
 
   partial void OnTelemSensorChanged(int value) {
@@ -602,10 +593,21 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     Settings.Instance["CMB_ratesensors"] = value.ToString();
     _comPort.MAV.cs.ratesensors = value;
     CurrentState.ratesensorsbackup = value;
-    if (_comPort.BaseStream?.IsOpen == true) {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.EXTRA3, value);
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RAW_SENSORS, value);
+    RequestStreamAsync(value, MAVLink.MAV_DATA_STREAM.EXTRA3, MAVLink.MAV_DATA_STREAM.RAW_SENSORS);
+  }
+
+  private void RequestStreamAsync(int rate, params MAVLink.MAV_DATA_STREAM[] streams) {
+    if (_comPort.BaseStream?.IsOpen != true) {
+      return;
     }
+    _ = AppState.RunMavCommandAsync(() => {
+      try {
+        foreach (var s in streams) {
+          _comPort.requestDatastream(s, rate);
+        }
+      } catch {
+      }
+    });
   }
 
   partial void OnTrackLengthChanged(int value) {

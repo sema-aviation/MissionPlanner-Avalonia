@@ -25,7 +25,12 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
     SelectedBaud = 115200;
 
     _poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-    _poll.Tick += (_, _) => UpdateStatus();
+    _poll.Tick += (_, _) => {
+      try {
+        UpdateStatus();
+      } catch {
+      }
+    };
     _poll.Start();
 
     UpdateStatus();
@@ -171,17 +176,16 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
 
     _listener = null;
 
-    try {
-      if (_stream != null) {
-        _comPort.Mirrors.RemoveAll(m => ReferenceEquals(m.MirrorStream, _stream));
-        if (_stream.IsOpen) {
-          _stream.Close();
-        }
+    var stream = _stream;
+    _stream = null;
+    if (stream != null) {
+      try {
+        _comPort.Mirrors.RemoveAll(m => ReferenceEquals(m.MirrorStream, stream));
+      } catch {
       }
-    } catch {
+      _ = Services.MavLinkTransportRelease.ReleaseStream(stream);
     }
 
-    _stream = null;
     ConnectButtonText = "Start";
     Status = "Stopped.";
   }
@@ -254,14 +258,14 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
     }
 
     public string ReadExisting() {
-      var s = _inner.ReadExisting();
-      RxCount += s?.Length ?? 0;
+      var s = _inner.ReadExisting() ?? "";
+      RxCount += s.Length;
       return s;
     }
 
     public string ReadLine() {
-      var s = _inner.ReadLine();
-      RxCount += s?.Length ?? 0;
+      var s = _inner.ReadLine() ?? "";
+      RxCount += s.Length;
       return s;
     }
 

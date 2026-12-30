@@ -228,12 +228,12 @@ public class FlightVerificationTests {
       await AppState.RunMavCommandAsync(async () =>
           await mav_mission.upload(AppState.comPort, AppState.comPort.MAV.sysid,
               AppState.comPort.MAV.compid, MAVLink.MAV_MISSION_TYPE.MISSION, uploadList)
-              .ConfigureAwait(false)).Unwrap();
+              .ConfigureAwait(false));
 
       var downloaded = await AppState.RunMavCommandAsync(async () =>
           await mav_mission.download(AppState.comPort, AppState.comPort.MAV.sysid,
               AppState.comPort.MAV.compid, MAVLink.MAV_MISSION_TYPE.MISSION)
-              .ConfigureAwait(false)).Unwrap();
+              .ConfigureAwait(false));
 
       var (dlHome, dlRows) = FlightPlannerViewModel.UnpackDownloadedMission(
           MAVLink.MAV_MISSION_TYPE.MISSION, downloaded, 1f);

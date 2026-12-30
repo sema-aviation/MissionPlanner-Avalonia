@@ -20,7 +20,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
+public partial class ConfigDroneCanViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private DroneCAN.DroneCAN? _can;
   private CommsInjection? _port;
@@ -302,36 +302,52 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
     IsBusy = true;
     var id = node.Id;
     int failed = 0;
+    var succeeded = new List<DroneCanParam>();
 
-    await Task.Run(() => {
-      foreach (var p in changed) {
-        try {
-
-          object value = double.TryParse(p.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)
-              ? d
-              : p.Value;
-          if (!can.SetParameter(id, p.Name, value)) {
+    try {
+      await Task.Run(() => {
+        foreach (var p in changed) {
+          try {
+            object value;
+            if (double.TryParse(p.Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)) {
+              if (!double.IsFinite(d)) {
+                failed++;
+                continue;
+              }
+              value = d;
+            } else {
+              value = p.Value;
+            }
+            if (can.SetParameter(id, p.Name, value)) {
+              succeeded.Add(p);
+            } else {
+              failed++;
+            }
+          } catch {
             failed++;
           }
-        } catch {
-          failed++;
         }
+
+        if (succeeded.Count > 0) {
+          try {
+            can.SaveConfig(id);
+          } catch {
+          }
+        }
+      });
+
+      foreach (var p in succeeded) {
+        p.OriginalValue = p.Value;
       }
 
-      try {
-        can.SaveConfig(id);
-      } catch {
-      }
-    });
-
-    foreach (var p in changed) {
-      p.OriginalValue = p.Value;
+      NodeStatus = failed == 0
+          ? $"Wrote {succeeded.Count} parameters and saved to flash."
+          : $"Wrote {succeeded.Count} parameters, {failed} failed.";
+    } catch (Exception ex) {
+      NodeStatus = "Write failed: " + ex.Message;
+    } finally {
+      IsBusy = false;
     }
-
-    NodeStatus = failed == 0
-        ? $"Wrote {changed.Count} parameters and saved to flash."
-        : $"Wrote parameters with {failed} failure(s); saved to flash.";
-    IsBusy = false;
   }
 
   [RelayCommand]
@@ -365,18 +381,28 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    IsBusy = true;
     var id = node.Id;
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Erase Node Parameters?",
+        $"Reset ALL parameters on DroneCAN node {id} ({node.Name}) to factory defaults?");
+    if (!confirmed) {
+      return;
+    }
+
+    IsBusy = true;
     bool ok = false;
-    await Task.Run(() => {
-      try {
-        ok = can.ExecuteOpCode(id, (byte)DroneCAN.DroneCAN.uavcan_protocol_param_ExecuteOpcode_req
-            .UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQ_OPCODE_ERASE);
-      } catch {
-      }
-    });
-    NodeStatus = ok ? "Erased parameters to defaults (node restart may be required)." : "Failed to erase parameters.";
-    IsBusy = false;
+    try {
+      await Task.Run(() => {
+        try {
+          ok = can.ExecuteOpCode(id, (byte)DroneCAN.DroneCAN.uavcan_protocol_param_ExecuteOpcode_req
+              .UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQ_OPCODE_ERASE);
+        } catch {
+        }
+      });
+      NodeStatus = ok ? "Erased parameters to defaults (node restart may be required)." : "Failed to erase parameters.";
+    } finally {
+      IsBusy = false;
+    }
   }
 
   [RelayCommand]
@@ -388,17 +414,27 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    IsBusy = true;
     var id = node.Id;
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Restart DroneCAN Node?",
+        $"Reboot DroneCAN node {id} ({node.Name})?");
+    if (!confirmed) {
+      return;
+    }
+
+    IsBusy = true;
     bool ok = false;
-    await Task.Run(() => {
-      try {
-        ok = can.RestartNode(id);
-      } catch {
-      }
-    });
-    NodeStatus = ok ? $"Node {id} restart requested." : $"Node {id} did not acknowledge restart.";
-    IsBusy = false;
+    try {
+      await Task.Run(() => {
+        try {
+          ok = can.RestartNode(id);
+        } catch {
+        }
+      });
+      NodeStatus = ok ? $"Node {id} restart requested." : $"Node {id} did not acknowledge restart.";
+    } finally {
+      IsBusy = false;
+    }
   }
 
   public async Task UpdateFirmwareAsync(string firmwarePath) {
@@ -416,7 +452,10 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
 
     IsBusy = true;
     var id = node.Id;
-    _fwCancel = new CancellationTokenSource();
+    _fwCancel?.Cancel();
+    _fwCancel?.Dispose();
+    var cts = new CancellationTokenSource();
+    _fwCancel = cts;
 
     DroneCAN.DroneCAN.FileSendProgressArgs progress = (n, f, p) =>
         Dispatcher.UIThread.Post(() => NodeStatus = $"Firmware {f}: {p:0}%");
@@ -426,6 +465,7 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
     can.FileSendProgress += progress;
     can.FileSendComplete += complete;
 
+    string? tempFile = null;
     try {
       var devicename = can.GetNodeName(id);
       await Task.Run(() => {
@@ -433,12 +473,12 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
 
         if (file.ToLowerInvariant().EndsWith(".apj")) {
           var fw = px4uploader.Firmware.ProcessFirmware(file);
-          var tmp = Path.GetTempFileName();
-          File.WriteAllBytes(tmp, fw.imagebyte);
-          file = tmp;
+          tempFile = Path.GetTempFileName();
+          File.WriteAllBytes(tempFile, fw.imagebyte);
+          file = tempFile;
         }
 
-        can.Update(id, devicename, 0, file, _fwCancel.Token);
+        can.Update(id, devicename, 0, file, cts.Token);
       });
       NodeStatus = $"Firmware update started for node {id} ({devicename}).";
     } catch (Exception ex) {
@@ -446,6 +486,16 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
     } finally {
       can.FileSendProgress -= progress;
       can.FileSendComplete -= complete;
+      if (tempFile != null) {
+        try {
+          File.Delete(tempFile);
+        } catch {
+        }
+      }
+      if (ReferenceEquals(_fwCancel, cts)) {
+        _fwCancel = null;
+      }
+      cts.Dispose();
       IsBusy = false;
     }
   }
@@ -630,8 +680,14 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
   private void Disconnect() {
     _mavlinkCanRun = false;
 
+    var fw = _fwCancel;
+    _fwCancel = null;
     try {
-      _fwCancel?.Cancel();
+      fw?.Cancel();
+    } catch {
+    }
+    try {
+      fw?.Dispose();
     } catch {
     }
 
@@ -661,6 +717,14 @@ public partial class ConfigDroneCanViewModel : ViewModelBase, IDisposable {
     NodeParams.Clear();
     SelectedNode = null;
     Status = "Disconnected.";
+  }
+
+  public void OnActivated() { }
+
+  public void OnDeactivated() {
+    if (ExitSlcanOnLeave && IsConnected) {
+      Disconnect();
+    }
   }
 
   public void Dispose() {

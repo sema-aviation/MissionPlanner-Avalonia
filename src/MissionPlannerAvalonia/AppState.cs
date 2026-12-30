@@ -41,6 +41,25 @@ public static class AppState {
     }
   }
 
+  public static async Task RunMavCommandAsync(Func<Task> func, CancellationToken ct = default) {
+    await MavCommandLock.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      await Task.Run(func, ct).ConfigureAwait(false);
+    } finally {
+      MavCommandLock.Release();
+    }
+  }
+
+  public static async Task<T> RunMavCommandAsync<T>(
+      Func<Task<T>> func, CancellationToken ct = default) {
+    await MavCommandLock.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await Task.Run(func, ct).ConfigureAwait(false);
+    } finally {
+      MavCommandLock.Release();
+    }
+  }
+
   public static event Action? ConnectionChanged;
 
   public static void RaiseConnectionChanged() => ConnectionChanged?.Invoke();

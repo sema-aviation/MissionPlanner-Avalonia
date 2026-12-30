@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -46,7 +47,12 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IBackstageLifec
     Setup();
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-    _timer.Tick += (_, _) => Tick();
+    _timer.Tick += (_, _) => {
+      try {
+        Tick();
+      } catch {
+      }
+    };
   }
 
   public void OnActivated() {
@@ -73,8 +79,8 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IBackstageLifec
 
   private void Tick() {
     var cs = comPort.MAV.cs;
-    Distance = cs.sonarrange.ToString("0.0");
-    Voltage = cs.sonarvoltage.ToString("0.0");
+    Distance = float.IsFinite(cs.sonarrange) ? cs.sonarrange.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
+    Voltage = float.IsFinite(cs.sonarvoltage) ? cs.sonarvoltage.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
   }
 
   [RelayCommand]

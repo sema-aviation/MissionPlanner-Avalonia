@@ -160,14 +160,6 @@
             <TextBlock Grid.Row="8" Grid.Column="0" Classes="fieldlbl" Text="Turn Radius" />
             <TextBlock Grid.Row="8" Grid.Column="1" Text="{Binding TurnRadText}" />
           </Grid>
-
-          <Separator Margin="0,6" />
-          <TextBlock Classes="fieldlbl" FontSize="15" Text="Display" />
-          <CheckBox Content="Markers" IsChecked="{Binding ShowMarkers}" />
-          <CheckBox Content="Footprints" IsChecked="{Binding ShowFootprints}" />
-          <CheckBox Content="Numbers / Trigger Points" IsChecked="{Binding ShowInternals}" />
-          <CheckBox Content="Grid Lines" IsChecked="{Binding ShowGrid}" />
-          <CheckBox Content="Boundary" IsChecked="{Binding ShowBoundary}" />
         </StackPanel>
       </Border>
     </Grid>

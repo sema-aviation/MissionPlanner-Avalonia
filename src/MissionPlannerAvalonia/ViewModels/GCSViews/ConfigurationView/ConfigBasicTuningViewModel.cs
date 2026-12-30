@@ -140,15 +140,22 @@ public partial class ConfigBasicTuningViewModel : ViewModelBase {
 
   [Obsolete]
   private async void OnItemChanged(SimplePidItem item) {
-    Info = "";
-    await WriteOne(item.Name, item.Value);
-    foreach (var rel in item.Relations) {
-      await WriteOne(rel.Name, item.Value * rel.Multiplier);
+    try {
+      Info = "";
+      await WriteOne(item.Name, item.Value);
+      foreach (var rel in item.Relations) {
+        await WriteOne(rel.Name, item.Value * rel.Multiplier);
+      }
+    } catch (Exception ex) {
+      Append("error: " + ex.Message);
     }
   }
 
   [Obsolete]
   private async Task WriteOne(string name, double value) {
+    if (!double.IsFinite(value)) {
+      return;
+    }
     if (!Connected) {
       if (_comPort.MAV.param.ContainsKey(name)) {
         _comPort.MAV.param[name].Value = value;
@@ -160,7 +167,7 @@ public partial class ConfigBasicTuningViewModel : ViewModelBase {
     }
 
     try {
-      bool ok = await Task.Run(() => _comPort.setParam(name, value, true));
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.setParam(name, value, true));
       Append((ok ? "set " : "failed ") + name + " "
              + value.ToString("0.######", CultureInfo.InvariantCulture));
     } catch (Exception ex) {
@@ -174,7 +181,11 @@ public partial class ConfigBasicTuningViewModel : ViewModelBase {
   [Obsolete]
   private async Task Refresh() {
     if (Connected) {
-      await Task.Run(() => _comPort.getParamList());
+      try {
+        await AppState.RunMavCommandAsync(() => _comPort.getParamList());
+      } catch (Exception ex) {
+        Append("refresh error: " + ex.Message);
+      }
     }
 
     Load();

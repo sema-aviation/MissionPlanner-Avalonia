@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -27,27 +28,41 @@ public partial class DroneCANParamsView : UserControl {
   }
 
   private async void OnLoad(object? sender, RoutedEventArgs e) {
-    var path = await PickOpen("Load parameters");
-    if (path != null) {
-      Vm?.LoadParamFile(path);
+    if (Vm is not { } vm) {
+      return;
+    }
+    try {
+      var path = await PickOpen("Load parameters");
+      if (path != null) {
+        await vm.LoadParamFileAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Status = "Load failed: " + ex.Message;
     }
   }
 
   private async void OnSave(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || Vm is null) {
+    if (Vm is not { } vm) {
       return;
     }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null) {
+        return;
+      }
 
-    var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
-      Title = "Save parameters",
-      DefaultExtension = "param",
-      FileTypeChoices = new[] { _paramFilter },
-    });
+      var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
+        Title = "Save parameters",
+        DefaultExtension = "param",
+        FileTypeChoices = new[] { _paramFilter },
+      });
 
-    var path = file?.TryGetLocalPath();
-    if (path != null) {
-      Vm.SaveParamFile(path);
+      var path = file?.TryGetLocalPath();
+      if (path != null) {
+        await vm.SaveParamFileAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Status = "Save failed: " + ex.Message;
     }
   }
 

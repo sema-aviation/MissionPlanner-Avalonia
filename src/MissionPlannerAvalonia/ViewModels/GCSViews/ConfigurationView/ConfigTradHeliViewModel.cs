@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -98,22 +99,23 @@ public partial class ConfigTradHeliViewModel : ParamPageBase {
     _suppressSwash = false;
   }
 
-  [System.Obsolete]
   partial void OnSwashIsCcpmChanged(bool value) {
     if (_suppressSwash) {
       return;
     }
-    WriteSwash(value ? 0 : 1);
+    _ = WriteSwashAsync(value ? 0 : 1);
   }
 
-  [System.Obsolete]
-  private async void WriteSwash(double value) {
+  private async Task WriteSwashAsync(double value) {
     if (comPort.BaseStream?.IsOpen != true) {
       ServoStatus = "offline";
       return;
     }
     try {
-      var ok = await Task.Run(() => comPort.setParam("H_SWASH_TYPE", value));
+      var sysid = (byte)comPort.sysidcurrent;
+      var compid = (byte)comPort.compidcurrent;
+      var ok = await AppState.RunMavCommandAsync(() =>
+          comPort.setParam(sysid, compid, "H_SWASH_TYPE", value));
       ServoStatus = ok ? "H_SWASH_TYPE set" : "Set H_SWASH_TYPE Failed";
     } catch {
       ServoStatus = "Set H_SWASH_TYPE Failed";
@@ -121,9 +123,8 @@ public partial class ConfigTradHeliViewModel : ParamPageBase {
   }
 
   [RelayCommand]
-  [System.Obsolete]
   private async Task SetServoMan(string mode) {
-    if (!int.TryParse(mode, out var v)) {
+    if (!int.TryParse(mode, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v)) {
       return;
     }
     if (comPort.BaseStream?.IsOpen != true) {
@@ -131,7 +132,10 @@ public partial class ConfigTradHeliViewModel : ParamPageBase {
       return;
     }
     try {
-      var ok = await Task.Run(() => comPort.setParam("H_SV_MAN", v));
+      var sysid = (byte)comPort.sysidcurrent;
+      var compid = (byte)comPort.compidcurrent;
+      var ok = await AppState.RunMavCommandAsync(() =>
+          comPort.setParam(sysid, compid, "H_SV_MAN", v));
       ServoStatus = ok ? "H_SV_MAN=" + v : "Set H_SV_MAN Failed";
     } catch {
       ServoStatus = "Set H_SV_MAN Failed";

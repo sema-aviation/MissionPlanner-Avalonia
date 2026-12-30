@@ -20,12 +20,26 @@
       </TextBlock>
       <TextBlock Text="{Binding AppVersionDisplay}" Foreground="{DynamicResource MpAccentBrush}" FontWeight="SemiBold" />
       <TextBlock Margin="0,10,0,0" FontWeight="Bold" Text="Help:" />
-      <TextBlock Text="ArduPlane: http://ardupilot.org/plane" Foreground="#7FB3E0" />
-      <TextBlock Text="ArduCopter: http://ardupilot.org/copter" Foreground="#7FB3E0" />
-      <TextBlock Text="ArduRover: http://ardupilot.org/rover" Foreground="#7FB3E0" />
+      <StackPanel Spacing="4" HorizontalAlignment="Left">
+        <Button Classes="link" Background="Transparent" BorderThickness="0" Padding="0"
+                Foreground="#7FB3E0" Cursor="Hand"
+                Content="ArduPlane: https://ardupilot.org/plane"
+                Command="{Binding OpenUrlCommand}"
+                CommandParameter="https://ardupilot.org/plane" />
+        <Button Classes="link" Background="Transparent" BorderThickness="0" Padding="0"
+                Foreground="#7FB3E0" Cursor="Hand"
+                Content="ArduCopter: https://ardupilot.org/copter"
+                Command="{Binding OpenUrlCommand}"
+                CommandParameter="https://ardupilot.org/copter" />
+        <Button Classes="link" Background="Transparent" BorderThickness="0" Padding="0"
+                Foreground="#7FB3E0" Cursor="Hand"
+                Content="ArduRover: https://ardupilot.org/rover"
+                Command="{Binding OpenUrlCommand}"
+                CommandParameter="https://ardupilot.org/rover" />
+      </StackPanel>
       <TextBlock
         Margin="0,10,0,0"
-        Text="Libraries: Gmap.net, SharpKml, SharpZipLib, IronPython, KMLib, OpenTK, ZedGraph, alglib, DotSpatial, LibVLC, netDXF"
+        Text="Libraries: Avalonia, Mapsui, ScottPlot, MoonSharp, LibVLCSharp, BouncyCastle, SharpKml, Newtonsoft.Json, ArduPilot MissionPlanner Core"
         TextWrapping="Wrap"
         Foreground="#BBBBBB"
       />

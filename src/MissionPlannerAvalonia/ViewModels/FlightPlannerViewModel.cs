@@ -223,8 +223,8 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
     _ => _missionStore,
   };
 
-  partial void OnMissionTypeChanged(string oldValue, string newValue) {
-    var prev = StoreFor(oldValue);
+  partial void OnMissionTypeChanged(string? oldValue, string newValue) {
+    var prev = StoreFor(oldValue ?? "Mission");
     prev.Clear();
     prev.AddRange(Waypoints);
     Replace(StoreFor(newValue).ToList());
@@ -255,6 +255,49 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   [ObservableProperty]
   private double _loiterRadius = 100;
+
+  private bool _suppressRadiusDirty;
+  private bool _wpRadiusDirty;
+  private bool _loiterRadiusDirty;
+  private bool _suppressCollectionNotifications;
+
+  partial void OnWpRadiusChanged(double value) {
+    if (!_suppressRadiusDirty) {
+      _wpRadiusDirty = true;
+    }
+  }
+
+  partial void OnLoiterRadiusChanged(double value) {
+    if (!_suppressRadiusDirty) {
+      _loiterRadiusDirty = true;
+    }
+  }
+
+  private void SyncRadiusFromVehicle() {
+    try {
+      var param = _comPort.MAV?.param;
+      if (param == null) {
+        return;
+      }
+      float mult = CurrentState.multiplierdist > 0 ? CurrentState.multiplierdist : 1f;
+      _suppressRadiusDirty = true;
+      try {
+        var wpP = param["WP_RADIUS"] ?? param["WP_RADIUS_M"];
+        if (wpP != null && double.IsFinite(wpP.Value) && wpP.Value > 0) {
+          WpRadius = Math.Round(wpP.Value * mult, 1);
+          _wpRadiusDirty = false;
+        }
+        var loitP = param["WP_LOITER_RAD"] ?? param["LOITER_RAD"];
+        if (loitP != null && double.IsFinite(loitP.Value) && loitP.Value > 0) {
+          LoiterRadius = Math.Round(loitP.Value * mult, 1);
+          _loiterRadiusDirty = false;
+        }
+      } finally {
+        _suppressRadiusDirty = false;
+      }
+    } catch {
+    }
+  }
 
   [ObservableProperty]
   private double _altWarn;
@@ -312,12 +355,15 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
     try {
       var locs = await AppState.RunMavCommandAsync(async () =>
           await mav_mission.download(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type)
-              .ConfigureAwait(false)).Unwrap();
+              .ConfigureAwait(false));
       var (home, rows) = UnpackDownloadedMission(type, locs, CurrentState.multiplieralt);
       if (home is { } h) {
         HomeLat = h.Lat;
         HomeLng = h.Lng;
         HomeAlt = h.Alt;
+      }
+      if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
+        SyncRadiusFromVehicle();
       }
       Replace(rows);
       Status = $"Read {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
@@ -392,8 +438,16 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
     var type = CurrentMissionType;
 
     if (rows.Count == 0 && type == MAVLink.MAV_MISSION_TYPE.MISSION) {
-      Status = "No waypoints to write.";
-      return;
+      bool confirmClear = await Services.Dialogs.Confirm(
+          "Clear Vehicle Mission?",
+          "Waypoint list is empty. Upload an empty mission to clear waypoints on the vehicle?");
+      if (!confirmClear) {
+        Status = "Write cancelled.";
+        return;
+      }
+    }
+    if (type == MAVLink.MAV_MISSION_TYPE.FENCE) {
+      ReCalcFence(rows);
     }
     if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
       if (rows.Any(r => (MAVLink.MAV_FRAME)r.Frame == MAVLink.MAV_FRAME.GLOBAL)) {
@@ -430,7 +484,7 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
         }
         await mav_mission.upload(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type,
             uploadList).ConfigureAwait(false);
-      }).Unwrap();
+      });
       Status = $"Wrote {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
     } catch (Exception ex) {
       Status = "Write failed: " + ex.Message;
@@ -460,21 +514,73 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   [Obsolete]
   private void WriteRadiusParams() {
+    if (!_wpRadiusDirty && !_loiterRadiusDirty) {
+      return;
+    }
     var param = _comPort.MAV.param;
+    float mult = CurrentState.multiplierdist > 0 ? CurrentState.multiplierdist : 1f;
     void Set(string name, double value) {
-      if (param.ContainsKey(name)) {
-        _comPort.setParam(name, (float)(value / CurrentState.multiplierdist));
+      if (param.ContainsKey(name) && double.IsFinite(value) && value > 0) {
+        _comPort.setParam(name, (float)(value / mult));
       }
     }
-    Set("WP_RADIUS", WpRadius);
-    Set("WP_RADIUS_M", WpRadius);
-    Set("WP_LOITER_RAD", LoiterRadius);
-    Set("LOITER_RAD", LoiterRadius);
+    if (_wpRadiusDirty) {
+      Set("WP_RADIUS", WpRadius);
+      Set("WP_RADIUS_M", WpRadius);
+      _wpRadiusDirty = false;
+    }
+    if (_loiterRadiusDirty) {
+      Set("WP_LOITER_RAD", LoiterRadius);
+      Set("LOITER_RAD", LoiterRadius);
+      _loiterRadiusDirty = false;
+    }
+  }
+
+  internal static void ReCalcFence(IList<WpRow> rows) {
+    int i = 0;
+    while (i < rows.Count) {
+      var cmd = (MAVLink.MAV_CMD)rows[i].Command;
+      if (cmd is MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION
+          or MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION) {
+        int start = i;
+        while (i < rows.Count && (MAVLink.MAV_CMD)rows[i].Command == cmd) {
+          i++;
+        }
+        int count = i - start;
+        for (int k = start; k < i; k++) {
+          rows[k].P1 = count;
+        }
+      } else {
+        i++;
+      }
+    }
   }
 
   public async Task SaveFileAsync(string path) {
     try {
+      float mult = CurrentState.multiplieralt > 0 && float.IsFinite(CurrentState.multiplieralt)
+          ? CurrentState.multiplieralt
+          : 1f;
       var lines = new List<string> { "QGC WPL 110" };
+      int seq = 0;
+      if (CurrentMissionType == MAVLink.MAV_MISSION_TYPE.MISSION) {
+        // Standard QGC WPL 110 / upstream Mission Planner writes Home at seq = 0 in meters (GLOBAL).
+        lines.Add(string.Join("\t", new[] {
+          "0",
+          "1",
+          ((byte)MAVLink.MAV_FRAME.GLOBAL).ToString(CultureInfo.InvariantCulture),
+          ((int)MAVLink.MAV_CMD.WAYPOINT).ToString(CultureInfo.InvariantCulture),
+          F(0), F(0), F(0), F(0),
+          F(HomeLat),
+          F(HomeLng),
+          F(HomeAlt / mult),
+          "1",
+        }));
+        seq = 1;
+      }
+      if (CurrentMissionType == MAVLink.MAV_MISSION_TYPE.FENCE) {
+        ReCalcFence(Waypoints);
+      }
       for (int i = 0; i < Waypoints.Count; i++) {
         var w = Waypoints[i];
         lines.Add(
@@ -482,8 +588,8 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
                 "\t",
                 new[]
                 {
-                            i.ToString(CultureInfo.InvariantCulture),
-                            i == 0 ? "1" : "0",
+                            (seq + i).ToString(CultureInfo.InvariantCulture),
+                            "0",
                             w.Frame.ToString(CultureInfo.InvariantCulture),
                             ((int)w.Command).ToString(CultureInfo.InvariantCulture),
                             F(w.P1),
@@ -492,7 +598,7 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
                             F(w.P4),
                             F(w.Lat),
                             F(w.Lng),
-                            F(w.Alt),
+                            F(w.Alt / mult),
                             "1",
                 }
             )
@@ -507,6 +613,9 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   public async Task LoadFileAsync(string path) {
     try {
+      float mult = CurrentState.multiplieralt > 0 && float.IsFinite(CurrentState.multiplieralt)
+          ? CurrentState.multiplieralt
+          : 1f;
       var lines = await File.ReadAllLinesAsync(path);
       var rows = new List<WpRow>();
       foreach (var line in lines.Skip(1)) {
@@ -517,20 +626,32 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
         rows.Add(
             new WpRow {
-              Seq = int.Parse(t[0], CultureInfo.InvariantCulture),
+              Seq = int.TryParse(t[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var s)
+                  ? s
+                  : rows.Count,
               Frame = byte.TryParse(t[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var fr)
                   ? fr
                   : (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
-              Command = (ushort)int.Parse(t[3], CultureInfo.InvariantCulture),
+              Command = (ushort)(int.TryParse(t[3], NumberStyles.Integer, CultureInfo.InvariantCulture,
+                  out var cmd) ? cmd : (int)MAVLink.MAV_CMD.WAYPOINT),
               P1 = D(t[4]),
               P2 = D(t[5]),
               P3 = D(t[6]),
               P4 = D(t[7]),
               Lat = D(t[8]),
               Lng = D(t[9]),
-              Alt = D(t[10]),
+              Alt = D(t[10]) * mult,
             }
         );
+      }
+      if (CurrentMissionType == MAVLink.MAV_MISSION_TYPE.MISSION
+          && rows.Count > 0
+          && rows[0].Seq == 0
+          && rows[0].Command == (ushort)MAVLink.MAV_CMD.WAYPOINT) {
+        HomeLat = rows[0].Lat;
+        HomeLng = rows[0].Lng;
+        HomeAlt = rows[0].Alt;
+        rows.RemoveAt(0);
       }
       Replace(rows);
       Status = $"Loaded {rows.Count} waypoint(s) from {Path.GetFileName(path)}.";
@@ -546,6 +667,7 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
     switch (MissionType) {
       case "Fence":
         AddCommandRow(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, lat, lng, 0);
+        ReCalcFence(Waypoints);
         break;
       case "Rally":
         AddCommandRow(MAVLink.MAV_CMD.RALLY_POINT, lat, lng,
@@ -557,6 +679,24 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
             VerifyPlaceAlt(lat, lng, DefaultAlt, (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT));
         break;
     }
+  }
+
+  public void AddFenceExclusion(double lat, double lng) {
+    AddCommandRow(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION, lat, lng, 0);
+    ReCalcFence(Waypoints);
+    WaypointsChanged?.Invoke();
+  }
+
+  public async Task AddFenceCircle(double lat, double lng, bool inclusion) {
+    var s = await Ask(inclusion ? "Inclusion Circle" : "Exclusion Circle",
+        "Radius (m)", "50");
+    if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var rad)
+        || !double.IsFinite(rad) || rad <= 0) {
+      return;
+    }
+    AddCommandRow(
+        inclusion ? MAVLink.MAV_CMD.FENCE_CIRCLE_INCLUSION : MAVLink.MAV_CMD.FENCE_CIRCLE_EXCLUSION,
+        lat, lng, 0, p1: rad);
   }
 
   [ObservableProperty]
@@ -578,146 +718,232 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   public void AddJumpStart() => AddCommandRow(MAVLink.MAV_CMD.DO_JUMP, 0, 0, 0, p1: 1, p2: -1);
 
   public async Task CreateWpCircle(double lat, double lng) {
-    if (await Ask("Radius", "Radius", "50") is not { } s1 || !int.TryParse(s1, out var radius)) {
+    if (await Ask("Radius", "Radius", "50") is not { } s1
+        || !int.TryParse(s1, NumberStyles.Integer, CultureInfo.InvariantCulture, out var radius)
+        || radius <= 0) {
       return;
     }
     if (await Ask("Points", "Number of points to generate Circle", "20") is not { } s2
-        || !int.TryParse(s2, out var points) || points == 0) {
+        || !int.TryParse(s2, NumberStyles.Integer, CultureInfo.InvariantCulture, out var points)
+        || points <= 0) {
       return;
     }
     if (await Ask("Points", "Direction of circle (-1 or 1)", "1") is not { } s3
-        || !int.TryParse(s3, out var direction)) {
+        || !int.TryParse(s3, NumberStyles.Integer, CultureInfo.InvariantCulture, out var direction)) {
       return;
     }
     if (await Ask("angle", "Angle of first point (whole degrees)", "0") is not { } s4
-        || !int.TryParse(s4, out var startangle)) {
+        || !int.TryParse(s4, NumberStyles.Integer, CultureInfo.InvariantCulture, out var startangle)) {
       return;
     }
-    double rad = radius / CurrentState.multiplierdist;
+    double rad = radius / (CurrentState.multiplierdist > 0 ? CurrentState.multiplierdist : 1.0);
     double a = startangle;
-    double step = 360.0 / points;
+    double step = 360.0 / Math.Clamp(points, 1, 360);
     if (direction == -1) {
       a += 360;
       step *= -1;
     }
     var center = new PointLatLngAlt(lat, lng);
     int n = 0;
-    for (; a <= startangle + 360 && a >= 0; a += step) {
-      var p = center.newpos(a, rad);
-      AddCommandRow(MAVLink.MAV_CMD.WAYPOINT, p.Lat, p.Lng,
-          VerifyPlaceAlt(p.Lat, p.Lng, DefaultAlt, (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT));
-      n++;
-    }
+    RunBulkMutation(() => {
+      for (; a <= startangle + 360 && a >= 0; a += step) {
+        var p = center.newpos(a, rad);
+        Waypoints.Add(new WpRow {
+          Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+          Lat = p.Lat,
+          Lng = p.Lng,
+          Alt = DefaultAlt,
+        });
+        n++;
+      }
+    });
     Status = $"WP circle: {n} point(s).";
   }
 
   public async Task CreateSplineCircle(double lat, double lng) {
-    if (await Ask("Radius", "Radius", "50") is not { } s1 || !int.TryParse(s1, out var radius)) {
+    if (await Ask("Radius", "Radius", "50") is not { } s1
+        || !int.TryParse(s1, NumberStyles.Integer, CultureInfo.InvariantCulture, out var radius)
+        || radius <= 0) {
       return;
     }
-    if (await Ask("min alt", "Min Alt", "5") is not { } s2 || !int.TryParse(s2, out var minalt)) {
+    if (await Ask("min alt", "Min Alt", "5") is not { } s2
+        || !int.TryParse(s2, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minalt)) {
       return;
     }
-    if (await Ask("max alt", "Max Alt", "20") is not { } s3 || !int.TryParse(s3, out var maxalt)) {
+    if (await Ask("max alt", "Max Alt", "20") is not { } s3
+        || !int.TryParse(s3, NumberStyles.Integer, CultureInfo.InvariantCulture, out var maxalt)
+        || maxalt < minalt) {
       return;
     }
-    if (await Ask("alt step", "alt step", "5") is not { } s4 || !int.TryParse(s4, out var altstep)) {
+    if (await Ask("alt step", "alt step", "5") is not { } s4
+        || !int.TryParse(s4, NumberStyles.Integer, CultureInfo.InvariantCulture, out var altstep)
+        || altstep <= 0) {
       return;
     }
     if (await Ask("angle", "Angle of first point (whole degrees)", "0") is not { } s5
-        || !int.TryParse(s5, out var startangle)) {
+        || !int.TryParse(s5, NumberStyles.Integer, CultureInfo.InvariantCulture, out var startangle)) {
       return;
     }
-    int points = 4;
-    double step = 360.0 / points;
-    AddCommandRow(MAVLink.MAV_CMD.DO_SET_ROI, lat, lng, 0);
+    const int points = 4;
+    const double step = 360.0 / points;
+    double altInc = Math.Max(0.25, (double)altstep / points);
     var center = new PointLatLngAlt(lat, lng);
-    bool startup = true;
-    for (int stepalt = minalt; stepalt <= maxalt;) {
-      for (double a = 0; a <= startangle + 360 && a >= 0; a += step) {
-        var p = center.newpos(a, radius);
-        AddCommandRow(MAVLink.MAV_CMD.SPLINE_WAYPOINT, p.Lat, p.Lng, stepalt);
-        if (!startup) {
-          stepalt += altstep / points;
+    RunBulkMutation(() => {
+      Waypoints.Add(new WpRow {
+        Command = (ushort)MAVLink.MAV_CMD.DO_SET_ROI,
+        Lat = lat,
+        Lng = lng,
+        Alt = 0,
+      });
+      bool startup = true;
+      double stepalt = minalt;
+      int guard = 0;
+      while (stepalt <= maxalt + 1e-6 && guard++ < 500) {
+        for (double a = startangle; a <= startangle + 360 + 1e-6; a += step) {
+          var p = center.newpos(a, radius);
+          Waypoints.Add(new WpRow {
+            Command = (ushort)MAVLink.MAV_CMD.SPLINE_WAYPOINT,
+            Lat = p.Lat,
+            Lng = p.Lng,
+            Alt = Math.Round(stepalt, 2),
+          });
+          if (!startup) {
+            stepalt += altInc;
+          }
         }
+        if (startup) {
+          stepalt = minalt;
+        }
+        startup = false;
       }
-      if (startup) {
-        stepalt = minalt;
-      }
-      startup = false;
-    }
+    });
     Status = "Spline circle added.";
   }
 
   public async Task CreateCircleSurvey(double lat, double lng) {
-    if (await Ask("", "startalt", "10") is not { } s1 || !int.TryParse(s1, out var startalt)) {
+    if (await Ask("", "startalt", "10") is not { } s1
+        || !int.TryParse(s1, NumberStyles.Integer, CultureInfo.InvariantCulture, out var startalt)) {
       return;
     }
-    if (await Ask("", "endalt", "20") is not { } s2 || !int.TryParse(s2, out var endalt)) {
+    if (await Ask("", "endalt", "20") is not { } s2
+        || !int.TryParse(s2, NumberStyles.Integer, CultureInfo.InvariantCulture, out var endalt)
+        || endalt < startalt) {
       return;
     }
-    if (await Ask("", "seperation", "2") is not { } s3 || !int.TryParse(s3, out var seperation)
-        || seperation == 0) {
+    if (await Ask("", "seperation", "2") is not { } s3
+        || !int.TryParse(s3, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seperation)
+        || seperation <= 0) {
       return;
     }
-    if (await Ask("", "radius", "5") is not { } s4 || !int.TryParse(s4, out var radius)) {
+    if (await Ask("", "radius", "5") is not { } s4
+        || !int.TryParse(s4, NumberStyles.Integer, CultureInfo.InvariantCulture, out var radius)
+        || radius <= 0) {
       return;
     }
-    if (await Ask("", "photos", "50") is not { } s5 || !int.TryParse(s5, out var photos)
-        || photos == 0) {
+    if (await Ask("", "photos", "50") is not { } s5
+        || !int.TryParse(s5, NumberStyles.Integer, CultureInfo.InvariantCulture, out var photos)
+        || photos <= 0) {
       return;
     }
     if (await Ask("", "start heading", "0") is not { } s6
-        || !int.TryParse(s6, out var startheading)) {
+        || !int.TryParse(s6, NumberStyles.Integer, CultureInfo.InvariantCulture, out var startheading)) {
       return;
     }
+    double headingStep = 360.0 / Math.Clamp(photos, 1, 720);
     var center = new PointLatLngAlt(lat, lng);
-    AddCommandRow(MAVLink.MAV_CMD.DO_SET_ROI, lat, lng, 0);
-    for (int alt = startalt; alt <= endalt; alt += seperation) {
-      for (int heading = startheading; heading <= startheading + 360; heading += 360 / photos) {
-        var np = center.newpos(heading, radius);
-        AddCommandRow(MAVLink.MAV_CMD.WAYPOINT, np.Lat, np.Lng, alt, p1: 2);
-        AddCommandRow(MAVLink.MAV_CMD.DO_DIGICAM_CONTROL, 0, 0, 0, p2: 1);
+    RunBulkMutation(() => {
+      Waypoints.Add(new WpRow {
+        Command = (ushort)MAVLink.MAV_CMD.DO_SET_ROI,
+        Lat = lat,
+        Lng = lng,
+        Alt = 0,
+      });
+      for (int alt = startalt; alt <= endalt; alt += seperation) {
+        for (double heading = startheading; heading <= startheading + 360.0 + 1e-6; heading += headingStep) {
+          var np = center.newpos(heading, radius);
+          Waypoints.Add(new WpRow {
+            Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+            Lat = np.Lat,
+            Lng = np.Lng,
+            Alt = alt,
+            P1 = 2,
+          });
+          Waypoints.Add(new WpRow {
+            Command = (ushort)MAVLink.MAV_CMD.DO_DIGICAM_CONTROL,
+            P1 = 0,
+            P2 = 0,
+            P3 = 0,
+            P4 = 0,
+            Lat = 1,
+          });
+        }
       }
-    }
+    });
     Status = "Circle survey added.";
+  }
+
+  private void RunBulkMutation(Action action) {
+    bool prev = _suppressCollectionNotifications;
+    _suppressCollectionNotifications = true;
+    try {
+      action();
+    } finally {
+      _suppressCollectionNotifications = prev;
+    }
+    if (!prev) {
+      Renumber();
+      if (CurrentMissionType == MAVLink.MAV_MISSION_TYPE.FENCE) {
+        ReCalcFence(Waypoints);
+      }
+      RecomputeGrid();
+      WaypointsChanged?.Invoke();
+    }
   }
 
   private static Task<string?> Ask(string title, string prompt, string value) =>
       Services.Dialogs.InputBox(title, prompt, value);
 
-  public (double[] Dist, double[] Terrain, double[] Planned)? BuildElevationProfile() {
-    var pts = Waypoints.Where(w => w.Lat != 0 || w.Lng != 0).ToList();
+  public Task<(double[] Dist, double[] Terrain, double[] Planned)?> BuildElevationProfileAsync() {
+    var pts = Waypoints.Where(w => w.Lat != 0 || w.Lng != 0)
+        .Select(w => (w.Lat, w.Lng, w.Alt, w.Frame))
+        .ToList();
     if (pts.Count < 2) {
-      return null;
+      return Task.FromResult<(double[] Dist, double[] Terrain, double[] Planned)?>(null);
     }
-    double m = CurrentState.multiplieralt;
-    double md = CurrentState.multiplierdist;
-    double homeTerr = HomeTerrainAlt();
-    var dist = new List<double>();
-    var terr = new List<double>();
-    var plan = new List<double>();
-    double cum = 0;
-    var first = new PointLatLngAlt(pts[0].Lat, pts[0].Lng);
-    AddSample(dist, terr, plan, 0, pts[0].Lat, pts[0].Lng, pts[0].Alt, pts[0].Frame, homeTerr, m);
-    for (int i = 1; i < pts.Count; i++) {
-      var a = pts[i - 1];
-      var b = pts[i];
-      var pa = new PointLatLngAlt(a.Lat, a.Lng);
-      var pb = new PointLatLngAlt(b.Lat, b.Lng);
-      double leg = pb.GetDistance(pa);
-      int segs = Math.Max(1, (int)(leg / 100));
-      for (int s = 1; s <= segs; s++) {
-        double f = (double)s / segs;
-        double la = a.Lat + (b.Lat - a.Lat) * f;
-        double lo = a.Lng + (b.Lng - a.Lng) * f;
-        double alt = a.Alt + (b.Alt - a.Alt) * f;
-        cum += leg / segs * md;
-        AddSample(dist, terr, plan, cum, la, lo, alt, b.Frame, homeTerr, m);
+    double homeLat = HomeLat;
+    double homeLng = HomeLng;
+    double m = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1.0;
+    double md = CurrentState.multiplierdist > 0 ? CurrentState.multiplierdist : 1.0;
+    return Task.Run<(double[] Dist, double[] Terrain, double[] Planned)?>(() => {
+      var h = srtm.getAltitude(homeLat, homeLng);
+      double homeTerr = h.currenttype == srtm.tiletype.invalid ? 0 : h.alt * m;
+      var dist = new List<double>();
+      var terr = new List<double>();
+      var plan = new List<double>();
+      double cum = 0;
+      AddSample(dist, terr, plan, 0, pts[0].Lat, pts[0].Lng, pts[0].Alt, pts[0].Frame, homeTerr, m);
+      for (int i = 1; i < pts.Count; i++) {
+        var a = pts[i - 1];
+        var b = pts[i];
+        var pa = new PointLatLngAlt(a.Lat, a.Lng);
+        var pb = new PointLatLngAlt(b.Lat, b.Lng);
+        double leg = pb.GetDistance(pa);
+        int segs = Math.Max(1, Math.Min(200, (int)(leg / 100)));
+        for (int s = 1; s <= segs; s++) {
+          double f = (double)s / segs;
+          double la = a.Lat + (b.Lat - a.Lat) * f;
+          double lo = a.Lng + (b.Lng - a.Lng) * f;
+          double alt = a.Alt + (b.Alt - a.Alt) * f;
+          cum += leg / segs * md;
+          AddSample(dist, terr, plan, cum, la, lo, alt, b.Frame, homeTerr, m);
+        }
       }
-    }
-    return (dist.ToArray(), terr.ToArray(), plan.ToArray());
+      return (dist.ToArray(), terr.ToArray(), plan.ToArray());
+    });
   }
+
+  public (double[] Dist, double[] Terrain, double[] Planned)? BuildElevationProfile() =>
+      BuildElevationProfileAsync().GetAwaiter().GetResult();
 
   private static void AddSample(List<double> dist, List<double> terr, List<double> plan, double x,
       double lat, double lng, double alt, byte frame, double homeTerr, double m) {
@@ -802,8 +1028,10 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   public void AddLand(double lat, double lng) => AddCommandRow(MAVLink.MAV_CMD.LAND, lat, lng, 0);
 
   public async Task AddTakeoff(double lat, double lng) {
-    var s = await Services.Dialogs.InputBox("Takeoff", "Takeoff alt (m)", DefaultAlt.ToString("0", CultureInfo.InvariantCulture));
-    if (double.TryParse(s, out var alt)) {
+    var s = await Services.Dialogs.InputBox("Takeoff", $"Takeoff alt ({CurrentState.AltUnit})",
+        DefaultAlt.ToString("0", CultureInfo.InvariantCulture));
+    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var alt)
+        && double.IsFinite(alt)) {
       AddCommandRow(MAVLink.MAV_CMD.TAKEOFF, lat, lng, alt);
     }
   }
@@ -816,21 +1044,24 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   public async Task AddLoiterTime(double lat, double lng) {
     var s = await Services.Dialogs.InputBox("Loiter Time", "Seconds", "60");
-    if (double.TryParse(s, out var sec)) {
+    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var sec)
+        && double.IsFinite(sec)) {
       AddCommandRow(MAVLink.MAV_CMD.LOITER_TIME, lat, lng, DefaultAlt, p1: sec);
     }
   }
 
   public async Task AddLoiterCircles(double lat, double lng) {
     var s = await Services.Dialogs.InputBox("Loiter Circles", "Turns", "3");
-    if (double.TryParse(s, out var turns)) {
+    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var turns)
+        && double.IsFinite(turns)) {
       AddCommandRow(MAVLink.MAV_CMD.LOITER_TURNS, lat, lng, DefaultAlt, p1: turns);
     }
   }
 
   public async Task AddJump() {
-    var s = await Services.Dialogs.InputBox("Jump (DO_JUMP)", "Target WP #", "0");
-    if (double.TryParse(s, out var wp)) {
+    var s = await Services.Dialogs.InputBox("Jump (DO_JUMP)", "Target WP #", "1");
+    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var wp)
+        && double.IsFinite(wp) && wp >= 1) {
       AddCommandRow(MAVLink.MAV_CMD.DO_JUMP, 0, 0, 0, p1: wp, p2: -1);
     }
   }
@@ -844,18 +1075,20 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   [RelayCommand]
   private void ReverseWaypoints() {
     var rev = Waypoints.Reverse().ToList();
-    Waypoints.Clear();
-    foreach (var w in rev) {
-      Waypoints.Add(w);
-    }
-    Renumber();
-    WaypointsChanged?.Invoke();
+    RunBulkMutation(() => {
+      Waypoints.Clear();
+      foreach (var w in rev) {
+        Waypoints.Add(w);
+      }
+    });
   }
 
   public async Task ModifyAllAlt() {
-    var s = await Services.Dialogs.InputBox("Modify Alt", "New altitude for all waypoints (m)",
+    var s = await Services.Dialogs.InputBox("Modify Alt",
+        $"New altitude for all waypoints ({CurrentState.AltUnit})",
         DefaultAlt.ToString("0", CultureInfo.InvariantCulture));
-    if (double.TryParse(s, out var alt)) {
+    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var alt)
+        && double.IsFinite(alt)) {
       foreach (var w in Waypoints) {
         w.Alt = alt;
       }
@@ -913,11 +1146,22 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   public void SetHome(double lat, double lng) {
     HomeLat = lat;
     HomeLng = lng;
-    var t = srtm.getAltitude(lat, lng);
-    if (t.currenttype != srtm.tiletype.invalid) {
-      HomeAlt = Math.Round(t.alt * CurrentState.multiplieralt, 2);
-    }
     Status = "Home set to clicked location.";
+    double altMult = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1.0;
+    _ = Task.Run(() => {
+      try {
+        var t = srtm.getAltitude(lat, lng);
+        if (t.currenttype != srtm.tiletype.invalid && double.IsFinite(t.alt)) {
+          double rounded = Math.Round(t.alt * altMult, 2);
+          Dispatcher.UIThread.Post(() => {
+            if (Math.Abs(HomeLat - lat) < 1e-6 && Math.Abs(HomeLng - lng) < 1e-6) {
+              HomeAlt = rounded;
+            }
+          });
+        }
+      } catch {
+      }
+    });
   }
 
   private double VerifyPlaceAlt(double lat, double lng, double baseAlt, byte frame) {
@@ -947,16 +1191,20 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    double prevLat = row.Lat;
+    double prevLng = row.Lng;
     bool prev = _recomputing;
     _recomputing = true;
     try {
-      ApplyWaypointMove(row, lat, lng);
+      row.Lat = lat;
+      row.Lng = lng;
     } finally {
       _recomputing = prev;
     }
 
     RecomputeGrid();
     if (notifyMap) {
+      ApplyVerifyHeightOnCommitAsync(row, prevLat, prevLng, lat, lng);
       WaypointsChanged?.Invoke();
     }
   }
@@ -969,49 +1217,63 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
     bool prev = _recomputing;
     _recomputing = true;
-    bool any = false;
+    var moved = new List<(WpRow Row, double OldLat, double OldLng, double NewLat, double NewLng)>(moves.Count);
     try {
       foreach (var (seq, lat, lng) in moves) {
         var row = Waypoints.FirstOrDefault(r => r.Seq == seq);
         if (row != null) {
-          ApplyWaypointMove(row, lat, lng);
-          any = true;
+          moved.Add((row, row.Lat, row.Lng, lat, lng));
+          row.Lat = lat;
+          row.Lng = lng;
         }
       }
     } finally {
       _recomputing = prev;
     }
 
-    if (any) {
+    if (moved.Count > 0) {
       RecomputeGrid();
       if (notifyMap) {
+        foreach (var m in moved) {
+          ApplyVerifyHeightOnCommitAsync(m.Row, m.OldLat, m.OldLng, m.NewLat, m.NewLng);
+        }
         WaypointsChanged?.Invoke();
       }
     }
   }
 
-  private void ApplyWaypointMove(WpRow row, double lat, double lng) {
-    if (VerifyHeight
-        && (MAVLink.MAV_FRAME)row.Frame != MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT) {
-      var oldT = srtm.getAltitude(row.Lat, row.Lng);
-      var newT = srtm.getAltitude(lat, lng);
-      if (oldT.currenttype != srtm.tiletype.invalid
-          && newT.currenttype != srtm.tiletype.invalid) {
-        double m = CurrentState.multiplieralt;
-        row.Alt = row.Alt + newT.alt * m - oldT.alt * m;
-      }
+  private void ApplyVerifyHeightOnCommitAsync(
+      WpRow row, double oldLat, double oldLng, double newLat, double newLng) {
+    if (!VerifyHeight
+        || (MAVLink.MAV_FRAME)row.Frame == MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT) {
+      return;
     }
-
-    row.Lat = lat;
-    row.Lng = lng;
+    double m = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1.0;
+    _ = Task.Run(() => {
+      try {
+        var oldT = srtm.getAltitude(oldLat, oldLng);
+        var newT = srtm.getAltitude(newLat, newLng);
+        if (oldT.currenttype != srtm.tiletype.invalid
+            && newT.currenttype != srtm.tiletype.invalid
+            && double.IsFinite(oldT.alt) && double.IsFinite(newT.alt)) {
+          double delta = (newT.alt - oldT.alt) * m;
+          if (Math.Abs(delta) > 0.01) {
+            Dispatcher.UIThread.Post(() => row.Alt = Math.Round(row.Alt + delta, 2));
+          }
+        }
+      } catch {
+      }
+    });
   }
 
   public string GenerateSurveyGrid(double altitude, double spacing, double angle) {
-    var polygon = Waypoints.Where(w => !(w.Lat == 0 && w.Lng == 0))
-                      .Select(w => new PointLatLngAlt(w.Lat, w.Lng, altitude))
-                      .ToList();
+    var polygon = DrawnPolygon.Count >= 3
+        ? DrawnPolygon.Select(p => new PointLatLngAlt(p.Lat, p.Lng, altitude)).ToList()
+        : Waypoints.Where(w => !(w.Lat == 0 && w.Lng == 0))
+            .Select(w => new PointLatLngAlt(w.Lat, w.Lng, altitude))
+            .ToList();
     if (polygon.Count < 3) {
-      return "Need at least 3 waypoints to outline the survey area.";
+      return "Need at least 3 polygon/waypoint points to outline the survey area.";
     }
 
     var home = (HomeLat == 0 && HomeLng == 0)
@@ -1024,19 +1286,16 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
         return "Grid generation produced no waypoints.";
       }
 
-      foreach (var p in grid) {
-        Waypoints.Add(new WpRow {
-          Seq = Waypoints.Count,
-          Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
-          Lat = p.Lat,
-          Lng = p.Lng,
-          Alt = p.Alt,
-        });
-      }
-
-      Renumber();
-      RecomputeGrid();
-      WaypointsChanged?.Invoke();
+      RunBulkMutation(() => {
+        foreach (var p in grid) {
+          Waypoints.Add(new WpRow {
+            Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+            Lat = p.Lat,
+            Lng = p.Lng,
+            Alt = p.Alt,
+          });
+        }
+      });
       return $"Survey grid added {grid.Count} waypoint(s).";
     } catch (Exception ex) {
       return "Survey failed: " + ex.Message;
@@ -1044,9 +1303,11 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   }
 
   public (System.Collections.Generic.List<PointLatLngAlt> polygon, PointLatLngAlt home)? BuildSurveyArea() {
-    var polygon = Waypoints.Where(w => !(w.Lat == 0 && w.Lng == 0))
-                      .Select(w => new PointLatLngAlt(w.Lat, w.Lng, DefaultAlt))
-                      .ToList();
+    var polygon = DrawnPolygon.Count >= 3
+        ? DrawnPolygon.Select(p => new PointLatLngAlt(p.Lat, p.Lng, DefaultAlt)).ToList()
+        : Waypoints.Where(w => !(w.Lat == 0 && w.Lng == 0))
+            .Select(w => new PointLatLngAlt(w.Lat, w.Lng, DefaultAlt))
+            .ToList();
     if (polygon.Count < 3) {
       return null;
     }
@@ -1062,19 +1323,16 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
       return "Grid produced no waypoints.";
     }
 
-    foreach (var p in grid) {
-      Waypoints.Add(new WpRow {
-        Seq = Waypoints.Count,
-        Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
-        Lat = p.Lat,
-        Lng = p.Lng,
-        Alt = p.Alt,
-      });
-    }
-
-    Renumber();
-    RecomputeGrid();
-    WaypointsChanged?.Invoke();
+    RunBulkMutation(() => {
+      foreach (var p in grid) {
+        Waypoints.Add(new WpRow {
+          Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+          Lat = p.Lat,
+          Lng = p.Lng,
+          Alt = p.Alt,
+        });
+      }
+    });
     return $"Survey grid added {grid.Count} waypoint(s).";
   }
 
@@ -1093,12 +1351,15 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
       }
     }
 
+    if (_suppressCollectionNotifications) {
+      return;
+    }
     RecomputeGrid();
     WaypointsChanged?.Invoke();
   }
 
   private void OnRowChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) {
-    if (_recomputing) {
+    if (_recomputing || _suppressCollectionNotifications) {
       return;
     }
 
@@ -1115,6 +1376,8 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
     _recomputing = true;
     try {
+      double altMult = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1.0;
+      double distMult = CurrentState.multiplierdist > 0 ? CurrentState.multiplierdist : 1.0;
       var home = (HomeLat == 0 && HomeLng == 0)
                      ? null
                      : new PointLatLngAlt(HomeLat, HomeLng, HomeAlt);
@@ -1131,20 +1394,20 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
         if (last == null) {
           w.Grad = w.Angle = w.Dist = w.Az = "";
         } else {
-          double height = w.Alt - last.Alt;
-          double distance = cur.GetDistance(last);
-          double leg = Math.Sqrt(distance * distance + height * height);
-          double grad = distance > 0 ? height / distance : 0;
+          double heightM = (w.Alt - last.Alt) / altMult;
+          double distanceM = cur.GetDistance(last);
+          double legM = Math.Sqrt(distanceM * distanceM + heightM * heightM);
+          double grad = distanceM > 0 ? heightM / distanceM : 0;
           w.Grad = (grad * 100).ToString("0.0", CultureInfo.InvariantCulture);
           w.Angle = ((180.0 / Math.PI) * Math.Atan(grad)).ToString("0.0",
               CultureInfo.InvariantCulture);
-          w.Dist = leg.ToString("0.0", CultureInfo.InvariantCulture);
+          w.Dist = (legM * distMult).ToString("0.0", CultureInfo.InvariantCulture);
           w.Az = ((cur.GetBearing(last) + 180) % 360).ToString("0", CultureInfo.InvariantCulture);
 
           if (!first) {
-            total += leg;
+            total += legM * distMult;
           }
-          prev = leg;
+          prev = legM * distMult;
         }
 
         last = cur;
@@ -1154,7 +1417,7 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
       TotalDist = total.ToString("0", CultureInfo.InvariantCulture);
       PrevDist = prev.ToString("0", CultureInfo.InvariantCulture);
       HomeDist = (home != null && last != null && last != home)
-                     ? last.GetDistance(home).ToString("0", CultureInfo.InvariantCulture)
+                     ? (last.GetDistance(home) * distMult).ToString("0", CultureInfo.InvariantCulture)
                      : "0";
     } finally {
       _recomputing = false;
@@ -1169,12 +1432,12 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   private void Replace(IEnumerable<WpRow> rows) {
     void Apply() {
-      Waypoints.Clear();
-      foreach (var r in rows) {
-        Waypoints.Add(r);
-      }
-
-      Renumber();
+      RunBulkMutation(() => {
+        Waypoints.Clear();
+        foreach (var r in rows) {
+          Waypoints.Add(r);
+        }
+      });
     }
     if (Dispatcher.UIThread.CheckAccess()) {
       Apply();
@@ -1185,7 +1448,7 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
 
   private void Renumber() {
     for (int i = 0; i < Waypoints.Count; i++) {
-      Waypoints[i].Seq = i;
+      Waypoints[i].Seq = i + 1;
     }
   }
 

@@ -77,18 +77,20 @@
       />
     </Grid>
 
-    <StackPanel Grid.Row="5" Margin="0,8,0,0">
-      <TextBlock Text="{Binding Status}" Classes="fieldlbl" TextWrapping="Wrap" Margin="0,0,0,6" />
-      <TextBox
-        Text="{Binding Log}"
-        IsReadOnly="True"
-        AcceptsReturn="True"
-        TextWrapping="NoWrap"
-        Height="140"
-        Background="{DynamicResource MpBg}"
-        Foreground="#DDDDDD"
-        FontFamily="Consolas,Menlo,monospace"
-      />
+    <StackPanel Grid.Row="5" Margin="0,8,0,0" Spacing="4">
+      <TextBlock Text="{Binding Status}" Classes="fieldlbl" TextWrapping="Wrap" />
+      <Expander Header="Upload Log" IsExpanded="False" HorizontalAlignment="Stretch">
+        <TextBox
+          Text="{Binding Log}"
+          IsReadOnly="True"
+          AcceptsReturn="True"
+          TextWrapping="NoWrap"
+          Height="140"
+          Background="{DynamicResource MpBg}"
+          Foreground="#DDDDDD"
+          FontFamily="Consolas,Menlo,monospace"
+        />
+      </Expander>
     </StackPanel>
   </Grid>
 </UserControl>

@@ -27,14 +27,18 @@ public partial class MavlinkLogConvertViewModel : ViewModelBase {
 
   [RelayCommand]
   private async Task PickTlog() {
-    var path = await PickOpenAsync();
-    if (path == null) {
-      return;
+    try {
+      var path = await PickOpenAsync();
+      if (path == null) {
+        return;
+      }
+      _tlogPath = path;
+      TlogName = Path.GetFileName(path);
+      HasFile = true;
+      Status = "Ready. Choose a conversion.";
+    } catch (Exception ex) {
+      Status = "Open failed: " + ex.Message;
     }
-    _tlogPath = path;
-    TlogName = Path.GetFileName(path);
-    HasFile = true;
-    Status = "Ready. Choose a conversion.";
   }
 
   [RelayCommand]
@@ -50,7 +54,13 @@ public partial class MavlinkLogConvertViewModel : ViewModelBase {
     if (_tlogPath == null || IsBusy) {
       return;
     }
-    var dest = await PickSaveAsync(Path.GetFileNameWithoutExtension(_tlogPath) + "." + ext, ext);
+    string? dest;
+    try {
+      dest = await PickSaveAsync(Path.GetFileNameWithoutExtension(_tlogPath) + "." + ext, ext);
+    } catch (Exception ex) {
+      Status = $"{label} save dialog failed: " + ex.Message;
+      return;
+    }
     if (dest == null) {
       return;
     }

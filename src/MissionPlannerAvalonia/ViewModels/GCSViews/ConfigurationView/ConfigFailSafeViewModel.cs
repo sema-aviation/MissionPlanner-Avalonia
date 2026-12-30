@@ -65,9 +65,12 @@ public partial class ConfigFailSafeViewModel : ParamPageBase, IBackstageLifecycl
       FG(GcsFields, "FS_SHORT_ACTN", "combo");
       FG(GcsFields, "FS_LONG_ACTN", "combo");
 
-      FG(BatteryFields, "FS_BATT_ENABLE", "combo");
-      FG(BatteryFields, "FS_BATT_VOLTAGE");
-      FG(BatteryFields, "FS_BATT_MAH");
+      FGfirst(BatteryFields, "combo", "BATT_FS_LOW_ACT", "FS_BATT_ENABLE");
+      FGfirst(BatteryFields, null, "BATT_LOW_VOLT", "FS_BATT_VOLTAGE", "LOW_VOLT");
+      FGfirst(BatteryFields, null, "BATT_LOW_MAH", "FS_BATT_MAH");
+      if (comPort.MAV.param.ContainsKey("BATT_LOW_TIMER")) {
+        FG(BatteryFields, "BATT_LOW_TIMER");
+      }
     } else {
 
       FG(RadioFields, "FS_THR_ENABLE", "combo");
@@ -115,39 +118,79 @@ public partial class ConfigFailSafeViewModel : ParamPageBase, IBackstageLifecycl
     }
   }
 
+  private readonly float[] _inBuf = new float[16];
+  private readonly float[] _outBuf = new float[16];
+
   private void Pump() {
-    var cs = comPort.MAV.cs;
-    float[] ins = {
-        cs.ch1in, cs.ch2in, cs.ch3in, cs.ch4in, cs.ch5in, cs.ch6in, cs.ch7in, cs.ch8in,
-        cs.ch9in, cs.ch10in, cs.ch11in, cs.ch12in, cs.ch13in, cs.ch14in, cs.ch15in, cs.ch16in,
-    };
-    float[] outs = {
-        cs.ch1out, cs.ch2out, cs.ch3out, cs.ch4out, cs.ch5out, cs.ch6out, cs.ch7out, cs.ch8out,
-        cs.ch9out, cs.ch10out, cs.ch11out, cs.ch12out, cs.ch13out, cs.ch14out, cs.ch15out, cs.ch16out,
-    };
+    try {
+      var cs = comPort.MAV?.cs;
+      if (cs == null) {
+        return;
+      }
+      _inBuf[0] = cs.ch1in;
+      _inBuf[1] = cs.ch2in;
+      _inBuf[2] = cs.ch3in;
+      _inBuf[3] = cs.ch4in;
+      _inBuf[4] = cs.ch5in;
+      _inBuf[5] = cs.ch6in;
+      _inBuf[6] = cs.ch7in;
+      _inBuf[7] = cs.ch8in;
+      _inBuf[8] = cs.ch9in;
+      _inBuf[9] = cs.ch10in;
+      _inBuf[10] = cs.ch11in;
+      _inBuf[11] = cs.ch12in;
+      _inBuf[12] = cs.ch13in;
+      _inBuf[13] = cs.ch14in;
+      _inBuf[14] = cs.ch15in;
+      _inBuf[15] = cs.ch16in;
 
-    double fsThr = comPort.MAV.param.ContainsKey("FS_THR_VALUE")
-        ? comPort.MAV.param["FS_THR_VALUE"].Value
-        : 0;
+      _outBuf[0] = cs.ch1out;
+      _outBuf[1] = cs.ch2out;
+      _outBuf[2] = cs.ch3out;
+      _outBuf[3] = cs.ch4out;
+      _outBuf[4] = cs.ch5out;
+      _outBuf[5] = cs.ch6out;
+      _outBuf[6] = cs.ch7out;
+      _outBuf[7] = cs.ch8out;
+      _outBuf[8] = cs.ch9out;
+      _outBuf[9] = cs.ch10out;
+      _outBuf[10] = cs.ch11out;
+      _outBuf[11] = cs.ch12out;
+      _outBuf[12] = cs.ch13out;
+      _outBuf[13] = cs.ch14out;
+      _outBuf[14] = cs.ch15out;
+      _outBuf[15] = cs.ch16out;
 
-    for (int i = 0; i < 16; i++) {
-      Channels[i].In = ins[i];
-      Channels[i].Out = outs[i];
+      double fsThr = 0;
+      var param = comPort.MAV?.param;
+      if (param != null) {
+        if (param.ContainsKey("FS_THR_VALUE")) {
+          fsThr = param["FS_THR_VALUE"].Value;
+        } else if (param.ContainsKey("THR_FS_VALUE")) {
+          fsThr = param["THR_FS_VALUE"].Value;
+        }
+      }
+
+      for (int i = 0; i < 16; i++) {
+        Channels[i].In = double.IsFinite(_inBuf[i]) ? _inBuf[i] : 0;
+        Channels[i].Out = double.IsFinite(_outBuf[i]) ? _outBuf[i] : 0;
+      }
+
+      bool thrLow = double.IsFinite(fsThr) && fsThr > 0 && _inBuf[2] > 0 && _inBuf[2] < fsThr;
+      Channels[2].InBrush = thrLow ? _throttleLowBrush : _normalBrush;
+
+      CurrentMode = cs.mode ?? "—";
+      ModeBrush = thrLow ? _throttleLowBrush : _normalBrush;
+      ArmedText = cs.armed ? "Armed" : "Disarmed";
+      GpsText = (int)cs.gpsstatus switch {
+        0 => "GPS: No GPS",
+        1 => "GPS: No Fix",
+        2 => "GPS: 2D Fix",
+        3 => "GPS: 3D Fix",
+        _ => "GPS: 3D Fix (RTK)",
+      };
+    } catch {
     }
-
-    bool thrLow = fsThr > 0 && ins[2] > 0 && ins[2] < fsThr;
-    Channels[2].InBrush = thrLow ? _throttleLowBrush : _normalBrush;
-
-    CurrentMode = cs.mode ?? "—";
-    ModeBrush = thrLow ? _throttleLowBrush : _normalBrush;
-    ArmedText = cs.armed ? "Armed" : "Disarmed";
-    GpsText = (int)cs.gpsstatus switch {
-      0 => "GPS: No GPS",
-      1 => "GPS: No Fix",
-      2 => "GPS: 2D Fix",
-      3 => "GPS: 3D Fix",
-      _ => "GPS: 3D Fix (RTK)",
-    };
   }
 
   public void Dispose() => _timer.Stop();

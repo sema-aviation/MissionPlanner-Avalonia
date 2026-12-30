@@ -66,19 +66,24 @@ public class LivePlot : ScottPlot.Avalonia.AvaPlot {
     });
   }
 
-  public void AddVerticalLine(double x, ScottPlot.Color color, string? label = null) {
+  public void AddVerticalLine(double x, ScottPlot.Color color, string? label = null, bool refresh = true) {
+    if (!double.IsFinite(x)) {
+      return;
+    }
     RunOnUi(() => {
       var vl = Plot.Add.VerticalLine(x, 1, color);
       if (!string.IsNullOrEmpty(label)) {
         vl.LabelText = label;
       }
-      Refresh();
+      if (refresh) {
+        Refresh();
+      }
     });
   }
 
   public IReadOnlyCollection<string> SeriesLabels => _series.Keys.ToList();
 
-  public void AppendPoint(string label, double x, double y, int maxPoints = 2000) {
+  public void AppendPoint(string label, double x, double y, int maxPoints = 2000, bool refresh = true) {
     if (!double.IsFinite(x) || !double.IsFinite(y)) {
       return;
     }
@@ -99,7 +104,9 @@ public class LivePlot : ScottPlot.Avalonia.AvaPlot {
       var scatter = Plot.Add.Scatter(xs.ToArray(), ys.ToArray());
       scatter.LegendText = label;
       _series[label] = scatter;
-      Refresh();
+      if (refresh) {
+        Refresh();
+      }
     });
   }
 

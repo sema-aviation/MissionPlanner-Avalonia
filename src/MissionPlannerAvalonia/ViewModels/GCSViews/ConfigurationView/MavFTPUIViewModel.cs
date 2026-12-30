@@ -111,20 +111,25 @@ public partial class MavFTPUIViewModel : ViewModelBase {
 
     IsBusy = true;
     Status = "Updating folders…";
-    Entries.Clear();
-    Roots.Clear();
+    try {
+      Entries.Clear();
+      Roots.Clear();
 
-    var root = new FtpDirNode("/", "/", this);
-    var sys = new FtpDirNode("@SYS", "@SYS/", this);
-    Roots.Add(root);
-    Roots.Add(sys);
+      var root = new FtpDirNode("/", "/", this);
+      var sys = new FtpDirNode("@SYS", "@SYS/", this);
+      Roots.Add(root);
+      Roots.Add(sys);
 
-    await root.LoadChildrenAsync();
-    await sys.LoadChildrenAsync();
+      await root.LoadChildrenAsync();
+      await sys.LoadChildrenAsync();
 
-    SelectedDir = root;
-    Status = "Ready.";
-    IsBusy = false;
+      SelectedDir = root;
+      Status = "Ready.";
+    } catch (Exception ex) {
+      Status = "Refresh failed: " + ex.Message;
+    } finally {
+      IsBusy = false;
+    }
   }
 
   partial void OnSelectedDirChanged(FtpDirNode? value) {

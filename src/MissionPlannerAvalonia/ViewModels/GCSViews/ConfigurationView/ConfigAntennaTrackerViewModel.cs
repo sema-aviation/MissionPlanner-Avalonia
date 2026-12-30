@@ -13,7 +13,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable {
+public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private const string _keyPrefix = "Tracker_";
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
@@ -21,7 +21,7 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
   private MaestroDriver? _tracker;
   private CancellationTokenSource? _loopCts;
 
-  public ObservableCollection<string> Interfaces { get; } = new() { "Maestro", "ArduTracker" };
+  public ObservableCollection<string> Interfaces { get; } = new() { "Maestro" };
   public ObservableCollection<string> Ports { get; } = new();
   public ObservableCollection<string> Bauds { get; } =
       new() { "4800", "9600", "14400", "19200", "28800", "38400", "57600", "115200" };
@@ -107,6 +107,10 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
     UpdateTiltTrimRange();
   }
 
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() => Deactivate();
+
   public void Activate() {
     RefreshPorts();
     if (IsRunning) {
@@ -180,21 +184,19 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
   }
 
   [RelayCommand]
-  private void Connect() {
+  private async Task Connect() {
     SaveSettings();
 
     if (IsRunning) {
       StopLoop();
-      _tracker?.Close();
+      var old = _tracker;
       _tracker = null;
+      if (old != null) {
+        old.Close();
+      }
       ControlsEnabled = true;
       ConnectText = "Connect";
       Status = "Disconnected.";
-      return;
-    }
-
-    if (SelectedInterface != "Maestro") {
-      Status = SelectedInterface + " is not supported by this build. Use Maestro.";
       return;
     }
 
@@ -204,11 +206,13 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
     }
 
     var driver = new MaestroDriver();
+    string port = SelectedPort;
+    int baud = ParseInt(SelectedBaud, 9600);
 
     try {
       driver.ComPort = new SerialPort {
-        PortName = SelectedPort,
-        BaudRate = ParseInt(SelectedBaud, 9600),
+        PortName = port,
+        BaudRate = baud,
       };
     } catch (Exception ex) {
       Status = "Error connecting: " + ex.Message;
@@ -244,18 +248,23 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
       return;
     }
 
-    if (!driver.Init(out var err)) {
+    Status = $"Connecting to {port}…";
+    var (ok, err) = await Task.Run(() => {
+      if (!driver.Init(out var initErr)) {
+        return (false, initErr);
+      }
+      driver.Setup();
+      try {
+        driver.PanAndTilt(0, 0);
+      } catch (Exception ex) {
+        driver.Close();
+        return (false, "Failed to set initial pan and tilt: " + ex.Message);
+      }
+      return (true, "");
+    });
+
+    if (!ok) {
       Status = err;
-      return;
-    }
-
-    driver.Setup();
-
-    try {
-      driver.PanAndTilt(0, 0);
-    } catch (Exception ex) {
-      Status = "Failed to set initial pan and tilt: " + ex.Message;
-      driver.Close();
       return;
     }
 
@@ -336,8 +345,18 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
   }
 
   private void StopLoop() {
-    _loopCts?.Cancel();
+    var old = _loopCts;
     _loopCts = null;
+    if (old != null) {
+      try {
+        old.Cancel();
+      } catch {
+      }
+      try {
+        old.Dispose();
+      } catch {
+      }
+    }
   }
 
   private void LoadSettings() {
@@ -512,13 +531,16 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
     }
 
     public void Close() {
-      try {
-        ComPort?.Close();
-      } catch {
+      var port = ComPort;
+      if (port != null) {
+        _ = Services.MavLinkTransportRelease.ReleaseStream(port);
       }
     }
 
     private static double Wrap180(double input) {
+      if (!double.IsFinite(input)) {
+        return 0;
+      }
       if (input > 180) {
         return input - 360;
       }
@@ -531,6 +553,9 @@ public partial class ConfigAntennaTrackerViewModel : ViewModelBase, IDisposable 
     }
 
     private static short Constrain(double input, double min, double max) {
+      if (!double.IsFinite(input)) {
+        return (short)Math.Clamp((min + max) / 2.0, short.MinValue, short.MaxValue);
+      }
       if (input < min) {
         return (short)min;
       }

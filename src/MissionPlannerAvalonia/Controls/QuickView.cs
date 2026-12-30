@@ -34,31 +34,55 @@ public class QuickView : Control {
     set => SetValue(NumberColorProperty, value);
   }
 
+  private string? _cachedDesc;
+  private double _cachedDescSize;
+  private FormattedText? _cachedDescFt;
+  private string? _cachedNum;
+  private double _cachedNumW;
+  private double _cachedNumH;
+  private IBrush? _cachedNumBrush;
+  private FormattedText? _cachedNumFt;
+
   public override void Render(DrawingContext ctx) {
     double w = Bounds.Width, h = Bounds.Height;
     if (!double.IsFinite(w) || !double.IsFinite(h) || w <= 0 || h <= 0) {
       return;
     }
 
+    string desc = Desc ?? "";
     double descSize = Math.Max(9, h * 0.16);
-    var descFt = new FormattedText(Desc ?? "", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-        Typeface.Default, descSize, Brushes.White);
-    ctx.DrawText(descFt, new Point(w / 2 - descFt.Width / 2, 4));
-    double y = descFt.Height + 6;
+    if (_cachedDescFt == null || _cachedDesc != desc || Math.Abs(_cachedDescSize - descSize) > 0.25) {
+      _cachedDesc = desc;
+      _cachedDescSize = descSize;
+      _cachedDescFt = new FormattedText(desc, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+          Typeface.Default, descSize, Brushes.White);
+    }
+    ctx.DrawText(_cachedDescFt, new Point(w / 2 - _cachedDescFt.Width / 2, 4));
+    double y = _cachedDescFt.Height + 6;
 
     double val = double.IsFinite(Number) ? Number : 0;
     string numb = val.ToString(string.IsNullOrEmpty(NumberFormat) ? "0.00" : NumberFormat,
         CultureInfo.InvariantCulture);
-    double numSize = Math.Max(10, (h - y) * 0.9);
-    var numFt = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-        Typeface.Default, numSize, NumberColor ?? Brushes.White);
-    if (numFt.Width > w && numFt.Width > 0) {
-      numSize = Math.Max(8, numSize * (w / numFt.Width));
-      numFt = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-          Typeface.Default, numSize, NumberColor ?? Brushes.White);
+    var brush = NumberColor ?? Brushes.White;
+    double availH = Math.Max(1, h - y);
+    if (_cachedNumFt == null || _cachedNum != numb || !ReferenceEquals(_cachedNumBrush, brush)
+        || Math.Abs(_cachedNumW - w) > 0.5 || Math.Abs(_cachedNumH - availH) > 0.5) {
+      _cachedNum = numb;
+      _cachedNumBrush = brush;
+      _cachedNumW = w;
+      _cachedNumH = availH;
+      double numSize = Math.Max(10, availH * 0.9);
+      var ft = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+          Typeface.Default, numSize, brush);
+      if (ft.Width > w && ft.Width > 0) {
+        numSize = Math.Max(8, numSize * (w / ft.Width));
+        ft = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            Typeface.Default, numSize, brush);
+      }
+      _cachedNumFt = ft;
     }
-    ctx.DrawText(numFt,
-        new Point(w / 2 - numFt.Width / 2, y + (h - y) / 2 - numFt.Height / 2));
+    ctx.DrawText(_cachedNumFt,
+        new Point(w / 2 - _cachedNumFt.Width / 2, y + (h - y) / 2 - _cachedNumFt.Height / 2));
   }
 
   protected override void OnPointerPressed(PointerPressedEventArgs e) {

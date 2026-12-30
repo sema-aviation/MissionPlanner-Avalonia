@@ -120,7 +120,7 @@
           <CheckBox Content="Fixed Position" IsChecked="{Binding SeptentrioFixedPosition}" />
           <Grid ColumnDefinitions="140,140,Auto" RowDefinitions="Auto,Auto,Auto,Auto"
                 IsEnabled="{Binding SeptentrioFixedPosition}">
-            <TextBlock Grid.Row="0" Grid.Column="0" Classes="fieldlbl" Text="Atitude (WGS84)" VerticalAlignment="Center" Margin="0,2" />
+            <TextBlock Grid.Row="0" Grid.Column="0" Classes="fieldlbl" Text="Latitude (WGS84)" VerticalAlignment="Center" Margin="0,2" />
             <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SeptentrioLat}" Margin="0,2" />
             <TextBlock Grid.Row="1" Grid.Column="0" Classes="fieldlbl" Text="Longitude (WGS84)" VerticalAlignment="Center" Margin="0,2" />
             <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SeptentrioLng}" Margin="0,2" />

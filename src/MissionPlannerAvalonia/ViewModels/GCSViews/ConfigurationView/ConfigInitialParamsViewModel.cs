@@ -78,7 +78,10 @@ public partial class ConfigInitialParamsViewModel : ViewModelBase {
   }
 
   private static double Parse(string s) =>
-      double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : 0;
+      double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v)
+      && double.IsFinite(v)
+          ? v
+          : double.NaN;
 
   [RelayCommand]
   private void Calculate() {
@@ -87,12 +90,17 @@ public partial class ConfigInitialParamsViewModel : ViewModelBase {
     var battCellMax = Parse(CellMax);
     var battCellMin = Parse(CellMin);
 
-    if (propSize <= 0) {
-      Status = "Prop size must be larger than zero.";
+    if (!double.IsFinite(propSize) || propSize <= 0) {
+      Status = "Prop size must be a finite number larger than zero.";
       return;
     }
-    if (battCells < 1) {
+    if (!double.IsFinite(battCells) || battCells < 1) {
       Status = "Battery cell count must be at least 1.";
+      return;
+    }
+    if (!double.IsFinite(battCellMax) || !double.IsFinite(battCellMin)
+        || battCellMin <= 0 || battCellMax <= battCellMin) {
+      Status = "Battery cell voltages must be positive finite values with Max > Min.";
       return;
     }
 
@@ -217,8 +225,14 @@ public partial class ConfigInitialParamsViewModel : ViewModelBase {
     }
     var fail = 0;
     foreach (var row in Results) {
+      if (!double.IsFinite(row.Value)) {
+        fail++;
+        continue;
+      }
       try {
-        var ok = await Task.Run(() => _comPort.setParam(row.Name, row.Value, true));
+        var name = row.Name;
+        var val = row.Value;
+        var ok = await AppState.RunMavCommandAsync(() => _comPort.setParam(name, val, true));
         if (!ok) {
           fail++;
         }

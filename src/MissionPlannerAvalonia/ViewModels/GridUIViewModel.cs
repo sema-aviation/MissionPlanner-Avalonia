@@ -249,6 +249,9 @@ public partial class GridUIViewModel : ViewModelBase {
       double flyalt = Altitude;
       int imagewidth = int.Parse(ImageWidth, CultureInfo.InvariantCulture);
       int imageheight = int.Parse(ImageHeight, CultureInfo.InvariantCulture);
+      if (imageheight <= 0 || imagewidth <= 0 || !double.IsFinite(FocalLength) || FocalLength <= 0) {
+        return;
+      }
 
       GetFov(flyalt, out double viewwidth, out double viewheight);
 
@@ -293,7 +296,9 @@ public partial class GridUIViewModel : ViewModelBase {
       DoCalc();
     }
 
-    var startpos = (Grid.StartPosition)Enum.Parse(typeof(Grid.StartPosition), StartFrom);
+    if (!Enum.TryParse<Grid.StartPosition>(StartFrom, out var startpos)) {
+      startpos = Grid.StartPosition.Home;
+    }
 
     List<PointLatLngAlt> grid;
     try {
@@ -436,7 +441,7 @@ public partial class GridUIViewModel : ViewModelBase {
   }
 
   private static string SecondsToNice(double seconds) {
-    if (seconds < 0) {
+    if (!double.IsFinite(seconds) || seconds < 0) {
       return "Infinity Seconds";
     }
 
@@ -445,19 +450,22 @@ public partial class GridUIViewModel : ViewModelBase {
     int hours = (int)(seconds / 3600);
 
     if (hours > 0) {
-      return hours + ":" + mins.ToString("00") + ":" + secs.ToString("00") + " Hours";
+      return hours.ToString(CultureInfo.InvariantCulture) + ":"
+          + mins.ToString("00", CultureInfo.InvariantCulture) + ":"
+          + secs.ToString("00", CultureInfo.InvariantCulture) + " Hours";
     }
 
     if (mins > 0) {
-      return mins + ":" + secs.ToString("00") + " Minutes";
+      return mins.ToString(CultureInfo.InvariantCulture) + ":"
+          + secs.ToString("00", CultureInfo.InvariantCulture) + " Minutes";
     }
 
-    return secs.ToString("0.00") + " Seconds";
+    return secs.ToString("0.00", CultureInfo.InvariantCulture) + " Seconds";
   }
 
   private void LoadCameras() {
-    ReadCameraXml(Settings.GetRunningDirectory() + "camerasBuiltin.xml");
-    ReadCameraXml(Settings.GetUserDataDirectory() + "cameras.xml");
+    ReadCameraXml(Path.Combine(Settings.GetRunningDirectory(), "camerasBuiltin.xml"));
+    ReadCameraXml(Path.Combine(Settings.GetUserDataDirectory(), "cameras.xml"));
 
     foreach (var name in _cameras.Keys.OrderBy(n => n)) {
       if (!Cameras.Contains(name)) {
@@ -472,7 +480,11 @@ public partial class GridUIViewModel : ViewModelBase {
     }
 
     try {
-      using var reader = new XmlTextReader(filename);
+      var xmlSettings = new XmlReaderSettings {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+      };
+      using var reader = XmlReader.Create(filename, xmlSettings);
       var ci = new CultureInfo("en-US");
       while (reader.Read()) {
         reader.MoveToElement();

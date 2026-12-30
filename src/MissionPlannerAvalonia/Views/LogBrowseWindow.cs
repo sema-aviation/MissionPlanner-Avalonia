@@ -18,6 +18,7 @@ public class LogBrowseWindow : Window {
     _view.DataContext = vm;
     Content = _view;
     DataContext = vm;
+    Closed += (_, _) => vm.Dispose();
   }
 
   public static async Task OpenWith(string path) {

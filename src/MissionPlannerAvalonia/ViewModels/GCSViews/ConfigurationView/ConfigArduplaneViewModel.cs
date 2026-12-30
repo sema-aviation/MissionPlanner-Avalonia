@@ -169,8 +169,14 @@ public abstract partial class TuningPageBase : ParamPageBase {
       }
 
       var target = row.Target;
+      if (!double.IsFinite(target)) {
+        row.Status = "invalid";
+        continue;
+      }
       var current = comPort.MAV.param[row.Name].Value;
-      if (target > current * 2.0) {
+      bool moreThanDoubled = (current > 0 && target > current * 2.0)
+          || (current < 0 && target < current * 2.0);
+      if (moreThanDoubled) {
         if (!await Tuning.ConfirmAsync(
                 row.Name + " has more than doubled the last input. Are you sure?")) {
           row.Reload();
@@ -180,10 +186,14 @@ public abstract partial class TuningPageBase : ParamPageBase {
 
       if (IsConnected) {
         var name = row.Name;
-        bool ok = await Task.Run(() => comPort.setParam(name, target, true));
-        row.Status = ok ? "✓" : "write failed";
-        if (ok) {
-          row.MarkClean();
+        try {
+          bool ok = await AppState.RunMavCommandAsync(() => comPort.setParam(name, target, true));
+          row.Status = ok ? "✓" : "write failed";
+          if (ok) {
+            row.MarkClean();
+          }
+        } catch (Exception ex) {
+          row.Status = ex.Message;
         }
       } else {
         comPort.MAV.param[row.Name].Value = target;
@@ -196,7 +206,10 @@ public abstract partial class TuningPageBase : ParamPageBase {
   [RelayCommand]
   private async Task RefreshParams() {
     if (IsConnected) {
-      await Task.Run(() => comPort.getParamList());
+      try {
+        await AppState.RunMavCommandAsync(() => comPort.getParamList());
+      } catch {
+      }
     }
 
     Rebuild();

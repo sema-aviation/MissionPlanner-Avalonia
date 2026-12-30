@@ -5,7 +5,7 @@ using MissionPlanner.ArduPilot;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigFrameTypeViewModel : ViewModelBase {
+public partial class ConfigFrameTypeViewModel : ViewModelBase, IBackstageLifecycle {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _suppress;
 
@@ -37,6 +37,10 @@ public partial class ConfigFrameTypeViewModel : ViewModelBase {
     Activate();
   }
 
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() { }
+
   public void Activate() {
     if (!_comPort.MAV.param.ContainsKey("FRAME")) {
       IsAvailable = false;
@@ -47,13 +51,14 @@ public partial class ConfigFrameTypeViewModel : ViewModelBase {
     IsAvailable = true;
     try {
       var frame = (Frame)Enum.Parse(typeof(Frame), _comPort.MAV.param["FRAME"].ToString());
-      DoChange(frame);
+      ApplySelection(frame);
+      Status = "FRAME = " + frame;
     } catch {
       Status = "Unable to read FRAME value.";
     }
   }
 
-  private void DoChange(Frame frame) {
+  private void ApplySelection(Frame frame) {
     _suppress = true;
     IsPlus = frame == Frame.Plus;
     IsX = frame == Frame.X;
@@ -62,17 +67,22 @@ public partial class ConfigFrameTypeViewModel : ViewModelBase {
     IsY = frame == Frame.Y;
     IsVTail = frame == Frame.VTail;
     _suppress = false;
-    SetFrameParam(frame);
   }
 
-  private void SetFrameParam(Frame frame) {
+  private void DoChange(Frame frame) {
+    ApplySelection(frame);
+    _ = SetFrameParamAsync(frame);
+  }
+
+  private async System.Threading.Tasks.Task SetFrameParamAsync(Frame frame) {
     if (_comPort.BaseStream?.IsOpen != true) {
       Status = "offline";
       return;
     }
     try {
-      _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, "FRAME", (int)frame);
-      Status = "FRAME = " + frame;
+      bool ok = await AppState.RunMavCommandAsync(() =>
+          _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, "FRAME", (int)frame));
+      Status = ok ? "FRAME = " + frame : "Set FRAME failed.";
     } catch {
       Status = "Set FRAME failed.";
     }

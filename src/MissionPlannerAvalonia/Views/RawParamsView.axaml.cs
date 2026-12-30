@@ -21,34 +21,43 @@ public partial class RawParamsView : UserControl {
   private RawParamsViewModel? Vm => DataContext as RawParamsViewModel;
 
   private async void OnLoad(object? sender, RoutedEventArgs e) {
-    var path = await PickOpen("Load parameters");
-    if (path != null) {
-      Vm?.LoadParamFile(path);
+    try {
+      var path = await PickOpen("Load parameters");
+      if (path != null) {
+        Vm?.LoadParamFile(path);
+      }
+    } catch {
     }
   }
 
   private async void OnCompare(object? sender, RoutedEventArgs e) {
-    var path = await PickOpen("Compare parameters");
-    if (path != null) {
-      Vm?.CompareParamFile(path);
+    try {
+      var path = await PickOpen("Compare parameters");
+      if (path != null) {
+        Vm?.CompareParamFile(path);
+      }
+    } catch {
     }
   }
 
   private async void OnSave(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || Vm is null) {
-      return;
-    }
-    var file = await top.StorageProvider.SaveFilePickerAsync(
-        new FilePickerSaveOptions {
-          Title = "Save parameters",
-          DefaultExtension = "param",
-          FileTypeChoices = new[] { _paramFilter },
-        }
-    );
-    var path = file?.TryGetLocalPath();
-    if (path != null) {
-      Vm.SaveParamFile(path);
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null || Vm is null) {
+        return;
+      }
+      var file = await top.StorageProvider.SaveFilePickerAsync(
+          new FilePickerSaveOptions {
+            Title = "Save parameters",
+            DefaultExtension = "param",
+            FileTypeChoices = new[] { _paramFilter },
+          }
+      );
+      var path = file?.TryGetLocalPath();
+      if (path != null) {
+        Vm.SaveParamFile(path);
+      }
+    } catch {
     }
   }
 

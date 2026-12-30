@@ -71,7 +71,9 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
       return;
     }
     try {
-      await Task.Run(() => AppState.comPort.getParamList());
+      await AppState.RunMavCommandAsync(() => AppState.comPort.getParamList());
+      Setup.RefreshVisibility();
+      Config.RefreshVisibility();
     } catch (Exception ex) {
       await Services.Dialogs.Alert("Parameters", "Failed to fetch parameters: " + ex.Message);
     }
@@ -83,9 +85,12 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
       return;
     }
     try {
-      await Task.Run(() =>
+      bool ok = await AppState.RunMavCommandAsync(() =>
           AppState.comPort.doCommand(AppState.comPort.MAV.sysid, AppState.comPort.MAV.compid,
               MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, 0, 0, 0, 0, 0));
+      if (!ok) {
+        await Services.Dialogs.Alert("Save to EEPROM", "Autopilot rejected PREFLIGHT_STORAGE command.");
+      }
     } catch (Exception ex) {
       await Services.Dialogs.Alert("Save to EEPROM", "Command failed: " + ex.Message);
     }

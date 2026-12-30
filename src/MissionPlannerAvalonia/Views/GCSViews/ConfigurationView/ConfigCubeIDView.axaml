@@ -36,7 +36,8 @@
       <StackPanel Orientation="Horizontal" Spacing="8">
         <Button Content="Upload Firmware" Command="{Binding UploadFirmwareCommand}"
                 IsEnabled="{Binding CanUpload}" Name="UploadBtn" />
-        <Button Content="Upload Custom Firmware" Name="CustomBtn" />
+        <Button Content="Upload Custom Firmware" Name="CustomBtn"
+                IsEnabled="{Binding CanUpload}" />
         <Button Content="Cancel" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
       </StackPanel>
 

@@ -10,9 +10,20 @@ public class ConfigViewModel : BackstageViewModel {
   private static bool IsCopter => Fw == MissionPlanner.ArduPilot.Firmwares.ArduCopter2;
   private static bool IsPlane => Fw == MissionPlanner.ArduPilot.Firmwares.ArduPlane;
   private static bool IsRover => Fw == MissionPlanner.ArduPilot.Firmwares.ArduRover;
+  private static bool IsTracker => Fw == MissionPlanner.ArduPilot.Firmwares.ArduTracker;
+
+  private static bool HasParam(string name) {
+    try {
+      return AppState.comPort.MAV.param.ContainsKey(name);
+    } catch {
+      return false;
+    }
+  }
 
   private static bool IsHeli =>
-      IsCopter && AppState.comPort.MAV.param.ContainsKey("H_SWASH_TYPE");
+      AppState.IsConnected
+      && (AppState.comPort.MAV.aptype == MAVLink.MAV_TYPE.HELICOPTER
+          || (IsCopter && (HasParam("H_SW_TYPE") || HasParam("H_SWASH_TYPE"))));
 
   [System.Obsolete]
   public ConfigViewModel(ConfigParamLoadingViewModel? sharedParamLoading = null)
@@ -30,8 +41,12 @@ public class ConfigViewModel : BackstageViewModel {
         visibleWhen: () => IsPlane);
     Add("Basic Tuning (Rover)", () => new ConfigArduroverViewModel(), requiresConnection: true,
         visibleWhen: () => IsRover);
-    Add(IsPlane ? "QP Extended Tuning" : "Extended Tuning",
-        () => new ConfigExtendedTuningViewModel(), advanced: true, requiresConnection: true);
+    Add("Extended Tuning", () => new ConfigExtendedTuningViewModel(), advanced: true,
+        requiresConnection: true, visibleWhen: () => IsCopter);
+    Add("QP Extended Tuning", () => new ConfigExtendedTuningViewModel(), advanced: true,
+        requiresConnection: true, visibleWhen: () => IsPlane);
+    Add("Tracker Tuning", () => new ConfigAntennaTrackerParamViewModel(), requiresConnection: true,
+        visibleWhen: () => IsTracker);
 
     Add("Onboard OSD", () => new ConfigOSDViewModel(), requiresConnection: true);
     Add("MAVFtp", () => new MavFTPUIViewModel(), requiresConnection: true);
@@ -40,6 +55,6 @@ public class ConfigViewModel : BackstageViewModel {
     Add("Planner", () => new ConfigPlannerViewModel());
     Add("Planner (Advanced)", () => new ConfigPlannerAdvViewModel(), advanced: true);
 
-    SelectFirst();
+    RefreshVisibility();
   }
 }

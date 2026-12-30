@@ -26,11 +26,14 @@ public partial class LogFieldNode : ObservableObject {
   }
 }
 
-public partial class LogBrowseViewModel : ViewModelBase {
+public partial class LogBrowseViewModel : ViewModelBase, IDisposable {
+  private static List<GraphPreset>? _cachedPresets;
+  private readonly object _logLock = new();
+  private DFLogBuffer? _openLog;
   private readonly Dictionary<string, string[]> _formats = new(StringComparer.OrdinalIgnoreCase);
 
   [ObservableProperty]
-  private string _info = "Open a .tlog or .bin dataflash log.";
+  private string _info = "Open a .bin or .log dataflash log.";
 
   [ObservableProperty]
   private string _status = string.Empty;
@@ -68,23 +71,27 @@ public partial class LogBrowseViewModel : ViewModelBase {
 
   public (double lat, double lng)? NearestTrackSample(double timeSec) {
     var tt = TimedTrack;
-    if (tt.Count == 0) {
+    if (tt.Count == 0 || !double.IsFinite(timeSec)) {
       return null;
     }
-    double best = double.MaxValue;
-    (double lat, double lng) found = default;
-    foreach (var p in tt) {
-      var d = Math.Abs(p.time - timeSec);
-      if (d < best) {
-        best = d;
-        found = (p.lat, p.lng);
+    int lo = 0, hi = tt.Count - 1;
+    while (lo < hi) {
+      int mid = (lo + hi) >> 1;
+      if (tt[mid].time < timeSec) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
       }
     }
-    return found;
+    int bestIdx = lo;
+    if (lo > 0 && Math.Abs(tt[lo - 1].time - timeSec) < Math.Abs(tt[lo].time - timeSec)) {
+      bestIdx = lo - 1;
+    }
+    return (tt[bestIdx].lat, tt[bestIdx].lng);
   }
 
   public LogBrowseViewModel() {
-    foreach (var p in LoadPresets()) {
+    foreach (var p in GetCachedPresets()) {
       Presets.Add(p);
     }
   }
@@ -104,7 +111,11 @@ public partial class LogBrowseViewModel : ViewModelBase {
     Busy = true;
     Status = "Parsing log…";
     try {
-      var (summary, formats, types, track, timedTrack) = await Task.Run(() => Parse(path));
+      var (log, summary, formats, types, track, timedTrack) = await Task.Run(() => Parse(path));
+      lock (_logLock) {
+        _openLog?.Dispose();
+        _openLog = log;
+      }
       _formats.Clear();
       foreach (var kv in formats) {
         _formats[kv.Key] = kv.Value;
@@ -137,11 +148,22 @@ public partial class LogBrowseViewModel : ViewModelBase {
     if (CurrentPath == null) {
       return null;
     }
-    var series = DataFlashLog.ReadField(CurrentPath, type, field);
+    IReadOnlyList<(double time, double value)> series;
+    lock (_logLock) {
+      series = _openLog != null
+          ? DataFlashLog.ReadField(_openLog, type, field)
+          : DataFlashLog.ReadField(CurrentPath, type, field);
+    }
     if (series.Count == 0) {
       return null;
     }
-    return (series.Select(s => s.time).ToList(), series.Select(s => s.value).ToList());
+    var xs = new double[series.Count];
+    var ys = new double[series.Count];
+    for (int i = 0; i < series.Count; i++) {
+      xs[i] = series[i].time;
+      ys[i] = series[i].value;
+    }
+    return (xs, ys);
   }
 
   private static readonly System.Text.RegularExpressions.Regex _fieldRef =
@@ -162,46 +184,177 @@ public partial class LogBrowseViewModel : ViewModelBase {
     if (types.Count != 1) {
       return null;
     }
-    var series = new Dictionary<string, IReadOnlyList<(double time, double value)>>();
+    var msgType = types[0];
+    var fieldNames = refs.Select(r => r.Split('.', 2)[1]).ToList();
+    Dictionary<string, List<(double time, double value)>> byField;
+    lock (_logLock) {
+      if (_openLog != null) {
+        byField = DataFlashLog.ReadFields(_openLog, msgType, fieldNames);
+      } else {
+        using var tmp = new DFLogBuffer(CurrentPath);
+        byField = DataFlashLog.ReadFields(tmp, msgType, fieldNames);
+      }
+    }
+    var series = new Dictionary<string, List<(double time, double value)>>(refs.Count);
     foreach (var r in refs) {
-      var parts = r.Split('.', 2);
-      var s = DataFlashLog.ReadField(CurrentPath, parts[0], parts[1]);
-      if (s.Count == 0) {
+      var field = r.Split('.', 2)[1];
+      if (!byField.TryGetValue(field, out var s) || s.Count == 0) {
         return null;
       }
       series[r] = s;
+    }
+    var compiled = CompileExpression(expr, refs);
+    if (compiled == null) {
+      return null;
     }
     int n = series.Values.Min(s => s.Count);
     var xs = new List<double>(n);
     var ys = new List<double>(n);
     var time = series[refs[0]];
-    var sample = new Dictionary<string, double>(refs.Count);
+    var sample = new double[refs.Count];
     for (int i = 0; i < n; i++) {
-      foreach (var r in refs) {
-        sample[r] = series[r][i].value;
+      for (int k = 0; k < refs.Count; k++) {
+        sample[k] = series[refs[k]][i].value;
       }
-      if (EvalExpression(expr, refs, sample) is { } v) {
+      double v = compiled(sample);
+      if (double.IsFinite(v)) {
         xs.Add(time[i].time);
         ys.Add(v);
       }
-
     }
     return xs.Count > 0 ? (xs, ys) : null;
   }
 
   public static double? EvalExpression(string expr, IReadOnlyList<string> refs,
       IReadOnlyDictionary<string, double> values) {
-    string e = expr;
-    foreach (var r in refs) {
-      e = e.Replace(r,
-          "(" + values[r].ToString(System.Globalization.CultureInfo.InvariantCulture) + ")");
+    var compiled = CompileExpression(expr, refs);
+    if (compiled == null) {
+      return null;
     }
+    var sample = new double[refs.Count];
+    for (int i = 0; i < refs.Count; i++) {
+      sample[i] = values[refs[i]];
+    }
+    double v = compiled(sample);
+    return double.IsFinite(v) ? v : null;
+  }
+
+  private static Func<double[], double>? CompileExpression(string expr, IReadOnlyList<string> refs) {
     try {
-      using var dt = new System.Data.DataTable();
-      var v = Convert.ToDouble(dt.Compute(e, null), System.Globalization.CultureInfo.InvariantCulture);
-      return double.IsFinite(v) ? v : null;
+      var parser = new SimpleExprParser(expr, refs);
+      return parser.Parse();
     } catch {
       return null;
+    }
+  }
+
+  private sealed class SimpleExprParser {
+    private readonly string _src;
+    private readonly IReadOnlyList<string> _refs;
+    private int _pos;
+
+    public SimpleExprParser(string src, IReadOnlyList<string> refs) {
+      _src = src;
+      _refs = refs;
+    }
+
+    public Func<double[], double> Parse() {
+      var fn = ParseAddSub();
+      SkipWs();
+      if (_pos < _src.Length) {
+        throw new FormatException("Unexpected trailing characters");
+      }
+      return fn;
+    }
+
+    private Func<double[], double> ParseAddSub() {
+      var left = ParseMulDiv();
+      while (true) {
+        SkipWs();
+        if (_pos < _src.Length && (_src[_pos] == '+' || _src[_pos] == '-')) {
+          char op = _src[_pos++];
+          var right = ParseMulDiv();
+          var l = left;
+          var r = right;
+          left = op == '+' ? v => l(v) + r(v) : v => l(v) - r(v);
+        } else {
+          return left;
+        }
+      }
+    }
+
+    private Func<double[], double> ParseMulDiv() {
+      var left = ParseUnary();
+      while (true) {
+        SkipWs();
+        if (_pos < _src.Length && (_src[_pos] == '*' || _src[_pos] == '/')) {
+          char op = _src[_pos++];
+          var right = ParseUnary();
+          var l = left;
+          var r = right;
+          left = op == '*' ? v => l(v) * r(v) : v => l(v) / r(v);
+        } else {
+          return left;
+        }
+      }
+    }
+
+    private Func<double[], double> ParseUnary() {
+      SkipWs();
+      if (_pos < _src.Length && _src[_pos] == '+') {
+        _pos++;
+        return ParseUnary();
+      }
+      if (_pos < _src.Length && _src[_pos] == '-') {
+        _pos++;
+        var inner = ParseUnary();
+        return v => -inner(v);
+      }
+      return ParsePrimary();
+    }
+
+    private Func<double[], double> ParsePrimary() {
+      SkipWs();
+      if (_pos >= _src.Length) {
+        throw new FormatException("Unexpected end of expression");
+      }
+      if (_src[_pos] == '(') {
+        _pos++;
+        var inner = ParseAddSub();
+        SkipWs();
+        if (_pos >= _src.Length || _src[_pos] != ')') {
+          throw new FormatException("Missing ')'");
+        }
+        _pos++;
+        return inner;
+      }
+      for (int i = 0; i < _refs.Count; i++) {
+        string r = _refs[i];
+        if (_src.AsSpan(_pos).StartsWith(r, StringComparison.Ordinal)) {
+          _pos += r.Length;
+          int idx = i;
+          return v => v[idx];
+        }
+      }
+      int start = _pos;
+      while (_pos < _src.Length && (char.IsDigit(_src[_pos]) || _src[_pos] == '.'
+          || _src[_pos] == 'e' || _src[_pos] == 'E'
+          || ((_src[_pos] == '+' || _src[_pos] == '-') && _pos > start
+              && (_src[_pos - 1] == 'e' || _src[_pos - 1] == 'E')))) {
+        _pos++;
+      }
+      if (_pos > start && double.TryParse(_src.AsSpan(start, _pos - start),
+          System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+          out double lit)) {
+        return _ => lit;
+      }
+      throw new FormatException("Invalid token in expression");
+    }
+
+    private void SkipWs() {
+      while (_pos < _src.Length && char.IsWhiteSpace(_src[_pos])) {
+        _pos++;
+      }
     }
   }
 
@@ -225,8 +378,13 @@ public partial class LogBrowseViewModel : ViewModelBase {
     if (CurrentPath == null || !_formats.ContainsKey(type)) {
       return Array.Empty<(double, string)>();
     }
-    var series = DataFlashLog.ReadField(CurrentPath, type, labelField);
-    return series.Select(s => (s.time, $"{type} {s.value:0}")).ToList();
+    lock (_logLock) {
+      if (_openLog != null) {
+        return DataFlashLog.ReadOverlay(_openLog, type, labelField);
+      }
+      using var tmp = new DFLogBuffer(CurrentPath);
+      return DataFlashLog.ReadOverlay(tmp, type, labelField);
+    }
   }
 
   public (IReadOnlyList<string> columns, IReadOnlyList<IReadOnlyList<string>> rows) ReadRows(
@@ -234,28 +392,23 @@ public partial class LogBrowseViewModel : ViewModelBase {
     if (CurrentPath == null || !_formats.TryGetValue(type, out var fields) || fields.Length == 0) {
       return (Array.Empty<string>(), Array.Empty<IReadOnlyList<string>>());
     }
-    var columns = new[] { "time" }.Concat(fields).ToList();
-    var perField = fields.Select(f => DataFlashLog.ReadField(CurrentPath, type, f)).ToList();
-    int n = Math.Min(maxRows, perField.Count > 0 ? perField.Min(s => s.Count) : 0);
-    var rows = new List<IReadOnlyList<string>>(n);
-    for (int i = 0; i < n; i++) {
-      var row = new List<string> { perField[0][i].time.ToString("0.000") };
-      foreach (var s in perField) {
-        row.Add(s[i].value.ToString("0.###"));
+    lock (_logLock) {
+      if (_openLog != null) {
+        return DataFlashLog.ReadRows(_openLog, type, fields, maxRows);
       }
-      rows.Add(row);
+      using var tmp = new DFLogBuffer(CurrentPath);
+      return DataFlashLog.ReadRows(tmp, type, fields, maxRows);
     }
-    return (columns, rows);
   }
 
-  private static (string summary, Dictionary<string, string[]> formats, List<string> types,
+  private static (DFLogBuffer log, string summary, Dictionary<string, string[]> formats,
+      List<string> types,
       IReadOnlyList<(double lat, double lng)> track,
       IReadOnlyList<(double time, double lat, double lng)> timedTrack) Parse(string path) {
     var formats = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-    List<string> types;
-
-    using (var log = new DFLogBuffer(path)) {
-      types = log.SeenMessageTypes
+    var log = new DFLogBuffer(path);
+    try {
+      var types = log.SeenMessageTypes
           .Where(t => !string.IsNullOrEmpty(t))
           .Distinct(StringComparer.OrdinalIgnoreCase)
           .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
@@ -266,33 +419,46 @@ public partial class LogBrowseViewModel : ViewModelBase {
             ? lbl.FieldNames.ToArray()
             : Array.Empty<string>();
       }
-    }
 
-    var fullTrack = DataFlashLog.ReadTrack(path);
-    var track = fullTrack.Select(p => (p.lat, p.lng)).ToList();
-    var timedTrack = ReadTimedTrack(path, types);
-    var summary = BuildSummary(path, types.Count, fullTrack);
-    return (summary, formats, types, track, timedTrack);
+      var fullTrack = new List<(double lat, double lng, double alt, DateTime time)>();
+      var timedTrack = new List<(double time, double lat, double lng)>();
+      if (types.Contains("GPS", StringComparer.OrdinalIgnoreCase)) {
+        foreach (var item in log.GetEnumeratorType(new[] { "GPS" })) {
+          if (!double.TryParse(item["Lat"], System.Globalization.NumberStyles.Any,
+                  System.Globalization.CultureInfo.InvariantCulture, out var lat) ||
+              !double.TryParse(item["Lng"], System.Globalization.NumberStyles.Any,
+                  System.Globalization.CultureInfo.InvariantCulture, out var lng)) {
+            continue;
+          }
+          if (!double.IsFinite(lat) || !double.IsFinite(lng)
+              || (lat == 0 && lng == 0) || lat is < -90 or > 90 || lng is < -180 or > 180) {
+            continue;
+          }
+          timedTrack.Add((item.timems / 1000.0, lat, lng));
+          if (int.TryParse(item["Status"], System.Globalization.NumberStyles.Integer,
+                  System.Globalization.CultureInfo.InvariantCulture, out var status)
+              && status >= 3
+              && double.TryParse(item["Alt"], System.Globalization.NumberStyles.Any,
+                  System.Globalization.CultureInfo.InvariantCulture, out var alt)
+              && double.IsFinite(alt)) {
+            fullTrack.Add((lat, lng, alt, item.time));
+          }
+        }
+      }
+      var track = fullTrack.Select(p => (p.lat, p.lng)).ToList();
+      var summary = BuildSummary(path, types.Count, fullTrack);
+      return (log, summary, formats, types, track, timedTrack);
+    } catch {
+      log.Dispose();
+      throw;
+    }
   }
 
-  private static IReadOnlyList<(double time, double lat, double lng)> ReadTimedTrack(
-      string path, IReadOnlyCollection<string> types) {
-    if (!types.Contains("GPS", StringComparer.OrdinalIgnoreCase)) {
-      return Array.Empty<(double, double, double)>();
+  public void Dispose() {
+    lock (_logLock) {
+      _openLog?.Dispose();
+      _openLog = null;
     }
-    var lats = DataFlashLog.ReadField(path, "GPS", "Lat");
-    var lngs = DataFlashLog.ReadField(path, "GPS", "Lng");
-    int n = Math.Min(lats.Count, lngs.Count);
-    var timed = new List<(double, double, double)>(n);
-    for (int i = 0; i < n; i++) {
-      var lat = lats[i].value;
-      var lng = lngs[i].value;
-      if ((lat == 0 && lng == 0) || lat is < -90 or > 90 || lng is < -180 or > 180) {
-        continue;
-      }
-      timed.Add((lats[i].time, lat, lng));
-    }
-    return timed;
   }
 
   private static string BuildSummary(
@@ -309,6 +475,9 @@ public partial class LogBrowseViewModel : ViewModelBase {
     }
     return $"{fi.Name}\n{fi.Length / 1024.0 / 1024.0:0.0} MB\n{typeCount} msg types\n{trackInfo}";
   }
+
+  private static List<GraphPreset> GetCachedPresets() =>
+      _cachedPresets ??= LoadPresets();
 
   private static List<GraphPreset> LoadPresets() {
     foreach (var dir in PresetDirs()) {

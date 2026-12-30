@@ -75,6 +75,21 @@ public sealed class MavLinkTransportRelease {
     }
   }
 
+  /// <summary>
+  /// Releases a standalone <see cref="ICommsSerial"/> (e.g. GPS RTK or antenna tracker port)
+  /// on a dedicated thread so a hung USB serial Close() cannot block UI or ThreadPool threads.
+  /// </summary>
+  public static Task<bool> ReleaseStream(ICommsSerial? stream) {
+    if (stream == null) {
+      return Task.FromResult(true);
+    }
+    return Task.Factory.StartNew(
+        () => Release(stream, null),
+        CancellationToken.None,
+        TaskCreationOptions.LongRunning,
+        TaskScheduler.Default);
+  }
+
   private static bool Release(
       ICommsSerial? stream,
       MissionPlanner.Utilities.TerrainFollow? terrain) {

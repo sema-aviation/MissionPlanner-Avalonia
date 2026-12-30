@@ -63,6 +63,13 @@ public abstract partial class BatteryMonitorPageBase : ViewModelBase, IBackstage
   }
 
   public void OnActivated() {
+    Monitor.Reload();
+    Capacity.Reload();
+    VoltPin.Reload();
+    CurrPin.Reload();
+    VoltMult.Reload();
+    AmpPerVolt.Reload();
+    AmpOffset.Reload();
     UpdateLive();
     _timer.Start();
   }
@@ -86,8 +93,13 @@ public abstract partial class BatteryMonitorPageBase : ViewModelBase, IBackstage
   protected abstract double LiveCurrentValue();
 
   private void UpdateLive() {
-    LiveVoltage = LiveVoltageValue().ToString("0.00");
-    LiveCurrent = LiveCurrentValue().ToString("0.00");
+    try {
+      double v = LiveVoltageValue();
+      double c = LiveCurrentValue();
+      LiveVoltage = (double.IsFinite(v) ? v : 0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+      LiveCurrent = (double.IsFinite(c) ? c : 0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+    } catch {
+    }
   }
 
   [RelayCommand]
@@ -134,12 +146,14 @@ public abstract partial class BatteryMonitorPageBase : ViewModelBase, IBackstage
 
   partial void OnAlertOnLowBatteryChanged(bool value) {
     Settings.Instance[_alertEnabledKey] = value.ToString();
-    Settings.Instance[_speechEnabledKey] = true.ToString();
     if (value) {
+      Settings.Instance[_speechEnabledKey] = true.ToString();
+      Services.Speech.Enabled = true;
       Settings.Instance["speechbattery"] ??= "WARNING, Battery at {batv} Volt, {batp} percent";
       Settings.Instance["speechbatteryvolt"] ??= "9.6";
       Settings.Instance["speechbatterypercent"] ??= "20";
     }
+    AppState.NotifyPlannerSettingChanged(_speechEnabledKey);
   }
 
   public void Dispose() => _timer.Stop();

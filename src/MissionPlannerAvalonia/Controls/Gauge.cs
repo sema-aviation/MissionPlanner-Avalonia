@@ -45,6 +45,25 @@ public class Gauge : Control {
     Brushes.Violet,
   };
 
+  private static readonly Pen[] _needlePens = {
+    new(_needleBrushes[0], 3),
+    new(_needleBrushes[1], 3),
+    new(_needleBrushes[2], 3),
+    new(_needleBrushes[3], 3),
+    new(_needleBrushes[4], 3),
+  };
+
+  private string? _cachedCapColor;
+  private IBrush _cachedCapBrush = Brushes.White;
+  private Pen _cachedPrimaryNeedlePen = _needlePens[0];
+
+  private string? _lastValText;
+  private double _lastValSize;
+  private FormattedText? _lastValFt;
+  private string? _lastLabelText;
+  private double _lastLabelSize;
+  private FormattedText? _lastLabelFt;
+
   static Gauge() {
     AffectsRender<Gauge>(ValueProperty, Value2Property, Value3Property, Value4Property,
         Value5Property, MinProperty, MaxProperty, LabelProperty, UnitsProperty, RangesProperty,
@@ -82,11 +101,18 @@ public class Gauge : Control {
     return range <= 0 ? 0 : Math.Clamp((value - Min) / range, 0, 1);
   }
 
-  private IBrush ResolveCapBrush() {
-    if (!string.IsNullOrEmpty(CapColor) && Color.TryParse(CapColor, out var parsed)) {
-      return new SolidColorBrush(parsed);
+  private void EnsureCapCache() {
+    if (string.Equals(_cachedCapColor, CapColor, StringComparison.Ordinal)) {
+      return;
     }
-    return Brushes.White;
+    _cachedCapColor = CapColor;
+    if (!string.IsNullOrEmpty(CapColor) && Color.TryParse(CapColor, out var parsed)) {
+      _cachedCapBrush = new SolidColorBrush(parsed);
+      _cachedPrimaryNeedlePen = new Pen(_cachedCapBrush, 3);
+    } else {
+      _cachedCapBrush = Brushes.White;
+      _cachedPrimaryNeedlePen = _needlePens[0];
+    }
   }
 
   public override void Render(DrawingContext ctx) {
@@ -134,33 +160,45 @@ public class Gauge : Control {
       ctx.DrawLine(i % 5 == 0 ? _majPen : _tickPen, inner, outer);
     }
 
-    var capBrush = ResolveCapBrush();
-    double[] vals = { Value, Value2, Value3, Value4, Value5 };
-    for (int n = 0; n < vals.Length; n++) {
-      if (!double.IsFinite(vals[n])) {
-        continue;
-      }
-      var na = (_startDeg + _sweepDeg * Frac(vals[n])) * Math.PI / 180.0;
-      IBrush nb = n == 0 && !string.IsNullOrEmpty(CapColor) ? capBrush : _needleBrushes[n];
-      var needle = new Pen(nb, 3);
-      ctx.DrawLine(needle, c,
-          new Point(c.X + Math.Cos(na) * Math.Max(1, r - 14), c.Y + Math.Sin(na) * Math.Max(1, r - 14)));
-    }
-    ctx.DrawEllipse(capBrush, null, c, 4, 4);
+    EnsureCapCache();
+    double needleLen = Math.Max(1, r - 14);
+    DrawNeedle(ctx, c, needleLen, Value, !string.IsNullOrEmpty(CapColor) ? _cachedPrimaryNeedlePen : _needlePens[0]);
+    DrawNeedle(ctx, c, needleLen, Value2, _needlePens[1]);
+    DrawNeedle(ctx, c, needleLen, Value3, _needlePens[2]);
+    DrawNeedle(ctx, c, needleLen, Value4, _needlePens[3]);
+    DrawNeedle(ctx, c, needleLen, Value5, _needlePens[4]);
+    ctx.DrawEllipse(_cachedCapBrush, null, c, 4, 4);
 
     double displayVal = double.IsFinite(Value) ? Value : 0;
+    string valText = displayVal.ToString("0.#", CultureInfo.InvariantCulture);
+    double valSize = Math.Max(1, size * 0.16);
+    if (_lastValFt == null || _lastValText != valText || Math.Abs(_lastValSize - valSize) > 0.25) {
+      _lastValText = valText;
+      _lastValSize = valSize;
+      _lastValFt = new FormattedText(valText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+          Typeface.Default, valSize, Brushes.White);
+    }
+    var valCenter = new Point(c.X, c.Y + r * 0.42);
+    ctx.DrawText(_lastValFt, new Point(valCenter.X - _lastValFt.Width / 2, valCenter.Y - _lastValFt.Height / 2));
+
     string label = Label ?? "";
-    Draw(ctx, displayVal.ToString("0.#", CultureInfo.InvariantCulture), size * 0.16, Brushes.White,
-         new Point(c.X, c.Y + r * 0.42), true);
-    Draw(ctx, string.IsNullOrEmpty(Units) ? label : $"{label} ({Units})", size * 0.09,
-         Brushes.LightGray, new Point(c.X, c.Y + r * 0.66), true);
+    string labelText = string.IsNullOrEmpty(Units) ? label : $"{label} ({Units})";
+    double labelSize = Math.Max(1, size * 0.09);
+    if (_lastLabelFt == null || _lastLabelText != labelText || Math.Abs(_lastLabelSize - labelSize) > 0.25) {
+      _lastLabelText = labelText;
+      _lastLabelSize = labelSize;
+      _lastLabelFt = new FormattedText(labelText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+          Typeface.Default, labelSize, Brushes.LightGray);
+    }
+    var lblCenter = new Point(c.X, c.Y + r * 0.66);
+    ctx.DrawText(_lastLabelFt, new Point(lblCenter.X - _lastLabelFt.Width / 2, lblCenter.Y - _lastLabelFt.Height / 2));
   }
 
-  private static void Draw(DrawingContext ctx, string? text, double size, IBrush brush,
-                           Point center, bool centered) {
-    var ft = new FormattedText(text ?? "", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                               Typeface.Default, Math.Max(1, size), brush);
-    var origin = centered ? new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2) : center;
-    ctx.DrawText(ft, origin);
+  private void DrawNeedle(DrawingContext ctx, Point c, double len, double val, Pen pen) {
+    if (!double.IsFinite(val)) {
+      return;
+    }
+    var na = (_startDeg + _sweepDeg * Frac(val)) * Math.PI / 180.0;
+    ctx.DrawLine(pen, c, new Point(c.X + Math.Cos(na) * len, c.Y + Math.Sin(na) * len));
   }
 }

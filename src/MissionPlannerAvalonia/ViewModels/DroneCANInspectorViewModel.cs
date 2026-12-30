@@ -81,34 +81,42 @@ public partial class DroneCANInspectorViewModel : ViewModelBase, IDisposable {
     _rootMap.Clear();
   }
 
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, FieldInfo[]>
+      _fieldCache = new();
+
+  private static FieldInfo[] CachedFields(Type t) =>
+      _fieldCache.GetOrAdd(t, type => type.GetFields().Where(f => !f.IsLiteral).ToArray());
+
   private void Rebuild() {
-    if (IsPaused || _bridge.Can == null) {
-      return;
-    }
-
-    foreach (var dcMsg in _pkt.GetPacketMessages()) {
-      var nodeKey = dcMsg.frame.SourceNode.ToString();
-      var nodeNode = GetOrAdd(_rootMap, Tree, nodeKey,
-          () => new InspectorNode { Key = nodeKey, Header = "ID " + dcMsg.frame.SourceNode });
-
-      nodeNode.Header = "ID " + dcMsg.frame.SourceNode + " - " +
-                        _bridge.Can.GetNodeName(dcMsg.frame.SourceNode) + " " +
-                        _pkt.SeenBps(dcMsg.frame.SourceNode, 0).ToString("~0Bps");
-
-      var msgKey = dcMsg.frame.MsgTypeID.ToString();
-      var msgNode = GetOrAdd(nodeNode.Map, nodeNode.Children, msgKey,
-          () => new InspectorNode { Key = msgKey, Header = msgKey });
-
-      var header = dcMsg.message.GetType().Name + " (" +
-                   _pkt.SeenRate(dcMsg.frame.SourceNode, 0, dcMsg.frame.MsgTypeID).ToString("0.0 Hz") +
-                   ", #" + dcMsg.frame.MsgTypeID + ") " +
-                   _pkt.SeenBps(dcMsg.frame.SourceNode, 0, dcMsg.frame.MsgTypeID).ToString("~0Bps");
-      if (msgNode.Header != header) {
-        msgNode.Header = header;
+    try {
+      if (IsPaused || _bridge.Can == null) {
+        return;
       }
 
-      var fields = dcMsg.message.GetType().GetFields().Where(f => !f.IsLiteral).ToArray();
-      PopulateMsg(fields, msgNode, dcMsg.message);
+      foreach (var dcMsg in _pkt.GetPacketMessages()) {
+        var nodeKey = dcMsg.frame.SourceNode.ToString();
+        var nodeNode = GetOrAdd(_rootMap, Tree, nodeKey,
+            () => new InspectorNode { Key = nodeKey, Header = "ID " + dcMsg.frame.SourceNode });
+
+        nodeNode.Header = "ID " + dcMsg.frame.SourceNode + " - " +
+                          _bridge.Can.GetNodeName(dcMsg.frame.SourceNode) + " " +
+                          _pkt.SeenBps(dcMsg.frame.SourceNode, 0).ToString("~0Bps");
+
+        var msgKey = dcMsg.frame.MsgTypeID.ToString();
+        var msgNode = GetOrAdd(nodeNode.Map, nodeNode.Children, msgKey,
+            () => new InspectorNode { Key = msgKey, Header = msgKey });
+
+        var header = dcMsg.message.GetType().Name + " (" +
+                     _pkt.SeenRate(dcMsg.frame.SourceNode, 0, dcMsg.frame.MsgTypeID).ToString("0.0 Hz") +
+                     ", #" + dcMsg.frame.MsgTypeID + ") " +
+                     _pkt.SeenBps(dcMsg.frame.SourceNode, 0, dcMsg.frame.MsgTypeID).ToString("~0Bps");
+        if (msgNode.Header != header) {
+          msgNode.Header = header;
+        }
+
+        PopulateMsg(CachedFields(dcMsg.message.GetType()), msgNode, dcMsg.message);
+      }
+    } catch {
     }
   }
 
@@ -134,7 +142,7 @@ public partial class DroneCANInspectorViewModel : ViewModelBase, IDisposable {
           var elementType = field.FieldType.GetElementType();
           if (elementType != null && !elementType.IsPrimitive && elementType.IsClass &&
               elementType != typeof(string)) {
-            var elementFields = elementType.GetFields().Where(f => !f.IsLiteral).ToArray();
+            var elementFields = CachedFields(elementType);
             fieldNode.Header = field.Name;
             int a = 0;
             foreach (var element in arr) {
@@ -151,7 +159,7 @@ public partial class DroneCANInspectorViewModel : ViewModelBase, IDisposable {
             continue;
           }
 
-          value = arr.Cast<object>().Aggregate("", (a, b) => a.Length == 0 ? b.ToString() : a + "," + b);
+          value = string.Join(",", arr.Cast<object?>().Select(b => b?.ToString() ?? ""));
         } else {
           value = null;
         }
@@ -160,7 +168,7 @@ public partial class DroneCANInspectorViewModel : ViewModelBase, IDisposable {
       if (!field.FieldType.IsArray && field.FieldType.IsClass && field.FieldType != typeof(string)) {
         fieldNode.Header = field.Name;
         if (value != null) {
-          PopulateMsg(field.FieldType.GetFields().Where(f => !f.IsLiteral).ToArray(), fieldNode, value);
+          PopulateMsg(CachedFields(field.FieldType), fieldNode, value);
         }
 
         continue;

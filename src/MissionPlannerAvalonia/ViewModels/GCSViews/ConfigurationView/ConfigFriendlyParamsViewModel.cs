@@ -8,11 +8,12 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigFriendlyParamsViewModel : ParamPageBase {
+public partial class ConfigFriendlyParamsViewModel : ParamPageBase, IDisposable {
   private readonly bool _advanced;
   private readonly string _favKey;
   private readonly List<ParamField> _master = new();
   private readonly DispatcherTimer _searchDebounce;
+  private bool _disposed;
 
   [ObservableProperty]
   private string _search = "";
@@ -26,68 +27,74 @@ public partial class ConfigFriendlyParamsViewModel : ParamPageBase {
 
     _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
     _searchDebounce.Tick += (_, _) => {
-      _searchDebounce.Stop();
-      ApplyFilter();
+      try {
+        _searchDebounce.Stop();
+        ApplyFilter();
+      } catch {
+      }
     };
 
-    Build();
+    _ = BuildAsync();
   }
 
-  protected override void OnRefreshed() => Build();
+  protected override void OnRefreshed() => _ = BuildAsync();
 
   partial void OnSearchChanged(string value) {
-
     _searchDebounce.Stop();
     _searchDebounce.Start();
   }
 
-  private void Build() {
+  private async System.Threading.Tasks.Task BuildAsync() {
+    var fw = comPort.MAV.cs.firmware.ToString();
+    var favs = Settings.Instance.GetList(_favKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    string[] keys;
+    try {
+      keys = comPort.MAV.param.Keys.ToArray();
+    } catch {
+      return;
+    }
+
+    var built = await System.Threading.Tasks.Task.Run(() => {
+      var list = new List<ParamField>();
+      foreach (var name in keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase)) {
+        string display, mode;
+        try {
+          display = ParameterMetaDataRepository.GetParameterMetaData(
+              name, ParameterMetaDataConstants.DisplayName, fw) ?? "";
+          mode = ParameterMetaDataRepository.GetParameterMetaData(
+              name, ParameterMetaDataConstants.User, fw) ?? "";
+        } catch {
+          continue;
+        }
+
+        if (string.IsNullOrEmpty(display)) {
+          continue;
+        }
+
+        bool isAdv = string.Equals(
+            mode, ParameterMetaDataConstants.Advanced, StringComparison.OrdinalIgnoreCase);
+        if (_advanced != isAdv) {
+          continue;
+        }
+
+        var kind = ParamField.HasBitmask(name, fw) ? "bitmask" : null;
+        list.Add(new ParamField(name, kind) { Fav = favs.Contains(name) });
+      }
+      return list;
+    });
+
+    if (_disposed) {
+      return;
+    }
+
     foreach (var f in _master) {
       f.PropertyChanged -= OnFieldChanged;
     }
     _master.Clear();
-    Fields.Clear();
-
-    var fw = comPort.MAV.cs.firmware.ToString();
-    var favs = Settings.Instance.GetList(_favKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    foreach (var name in comPort.MAV.param.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase)) {
-      string display,
-          mode;
-      try {
-        display =
-            ParameterMetaDataRepository.GetParameterMetaData(
-                name,
-                ParameterMetaDataConstants.DisplayName,
-                fw
-            ) ?? "";
-        mode =
-            ParameterMetaDataRepository.GetParameterMetaData(
-                name,
-                ParameterMetaDataConstants.User,
-                fw
-            ) ?? "";
-      } catch {
-        continue;
-      }
-
-      if (string.IsNullOrEmpty(display)) {
-        continue;
-      }
-
-      bool isAdv = string.Equals(
-          mode,
-          ParameterMetaDataConstants.Advanced,
-          StringComparison.OrdinalIgnoreCase
-      );
-      if (_advanced != isAdv) {
-        continue;
-      }
-
-      var kind = ParamField.HasBitmask(name, fw) ? "bitmask" : null;
-      var field = new ParamField(name, kind) { Fav = favs.Contains(name) };
-      field.PropertyChanged += OnFieldChanged;
-      _master.Add(field);
+    foreach (var f in built) {
+      f.PropertyChanged += OnFieldChanged;
+      _master.Add(f);
     }
 
     ApplyFilter();
@@ -123,6 +130,17 @@ public partial class ConfigFriendlyParamsViewModel : ParamPageBase {
     Fields.Clear();
     foreach (var f in ordered) {
       Fields.Add(f);
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _searchDebounce.Stop();
+    foreach (var f in _master) {
+      f.PropertyChanged -= OnFieldChanged;
     }
   }
 }

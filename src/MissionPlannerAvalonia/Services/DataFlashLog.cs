@@ -11,13 +11,12 @@ using MissionPlanner.Utilities;
 namespace MissionPlannerAvalonia.Services;
 
 public class DataFlashLog {
-  public static IReadOnlyList<(double lat, double lng, double alt, DateTime time)> ReadTrack(string binPath) {
+  public static IReadOnlyList<(double lat, double lng, double alt, DateTime time)> ReadTrack(
+      DFLogBuffer log) {
     var track = new List<(double lat, double lng, double alt, DateTime time)>();
-
-    using var log = new DFLogBuffer(binPath);
-
     foreach (var item in log.GetEnumeratorType(new[] { "GPS" })) {
-      if (!int.TryParse(item["Status"], out var status) || status < 3) {
+      if (!int.TryParse(item["Status"], NumberStyles.Integer, CultureInfo.InvariantCulture, out var status)
+          || status < 3) {
         continue;
       }
 
@@ -27,39 +26,96 @@ public class DataFlashLog {
         continue;
       }
 
-      if (lat is < -90 or > 90 || lng is < -180 or > 180) {
-        continue;
-      }
-
-      if (lat == 0 && lng == 0) {
+      if (!double.IsFinite(lat) || !double.IsFinite(lng) || !double.IsFinite(alt)
+          || lat is < -90 or > 90 || lng is < -180 or > 180 || (lat == 0 && lng == 0)) {
         continue;
       }
 
       track.Add((lat, lng, alt, item.time));
     }
-
     return track;
   }
 
-  public static IReadOnlyList<(double time, double value)> ReadField(string binPath, string msgType, string field) {
-    var data = new List<(double time, double value)>();
-
+  public static IReadOnlyList<(double lat, double lng, double alt, DateTime time)> ReadTrack(string binPath) {
     using var log = new DFLogBuffer(binPath);
+    return ReadTrack(log);
+  }
 
+  public static IReadOnlyList<(double time, double value)> ReadField(
+      DFLogBuffer log, string msgType, string field) {
+    var data = new List<(double time, double value)>();
     foreach (var item in log.GetEnumeratorType(new[] { msgType })) {
       var raw = item[field];
       if (raw == null) {
         continue;
       }
 
-      if (!double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var value)) {
+      if (!double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var value)
+          || !double.IsFinite(value)) {
         continue;
       }
 
       data.Add((item.timems / 1000.0, value));
     }
-
     return data;
+  }
+
+  public static IReadOnlyList<(double time, double value)> ReadField(string binPath, string msgType, string field) {
+    using var log = new DFLogBuffer(binPath);
+    return ReadField(log, msgType, field);
+  }
+
+  public static IReadOnlyList<(double time, string label)> ReadOverlay(
+      DFLogBuffer log, string msgType, string field) {
+    var data = new List<(double time, string label)>();
+    foreach (var item in log.GetEnumeratorType(new[] { msgType })) {
+      var raw = item[field]?.Trim();
+      if (string.IsNullOrEmpty(raw)) {
+        continue;
+      }
+      data.Add((item.timems / 1000.0, $"{msgType} {raw}"));
+    }
+    return data;
+  }
+
+  public static Dictionary<string, List<(double time, double value)>> ReadFields(
+      DFLogBuffer log, string msgType, IReadOnlyList<string> fields) {
+    var map = new Dictionary<string, List<(double time, double value)>>(fields.Count, StringComparer.OrdinalIgnoreCase);
+    foreach (var f in fields) {
+      map[f] = new List<(double time, double value)>();
+    }
+    foreach (var item in log.GetEnumeratorType(new[] { msgType })) {
+      double t = item.timems / 1000.0;
+      foreach (var f in fields) {
+        var raw = item[f];
+        if (raw != null
+            && double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var v)
+            && double.IsFinite(v)) {
+          map[f].Add((t, v));
+        }
+      }
+    }
+    return map;
+  }
+
+  public static (IReadOnlyList<string> columns, IReadOnlyList<IReadOnlyList<string>> rows) ReadRows(
+      DFLogBuffer log, string msgType, IReadOnlyList<string> fields, int maxRows = 5000) {
+    var columns = new List<string>(fields.Count + 1) { "time" };
+    columns.AddRange(fields);
+    var rows = new List<IReadOnlyList<string>>();
+    foreach (var item in log.GetEnumeratorType(new[] { msgType })) {
+      if (rows.Count >= maxRows) {
+        break;
+      }
+      var row = new List<string>(fields.Count + 1) {
+        (item.timems / 1000.0).ToString("0.000", CultureInfo.InvariantCulture),
+      };
+      foreach (var f in fields) {
+        row.Add(item[f] ?? "");
+      }
+      rows.Add(row);
+    }
+    return (columns, rows);
   }
 
   public static void ExportKml(string binPath, string outKmlPath) {

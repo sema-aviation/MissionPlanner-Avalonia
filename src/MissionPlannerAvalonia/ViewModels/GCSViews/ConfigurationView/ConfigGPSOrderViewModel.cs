@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -65,15 +66,12 @@ public partial class ConfigGPSOrderViewModel : ParamPageBase {
   }
 
   [RelayCommand]
-  [System.Obsolete]
-  private void Override1(GpsCanRow? row) => WriteOverride("GPS1_CAN_OVRIDE", row);
+  private Task Override1(GpsCanRow? row) => WriteOverrideAsync("GPS1_CAN_OVRIDE", row);
 
   [RelayCommand]
-  [System.Obsolete]
-  private void Override2(GpsCanRow? row) => WriteOverride("GPS2_CAN_OVRIDE", row);
+  private Task Override2(GpsCanRow? row) => WriteOverrideAsync("GPS2_CAN_OVRIDE", row);
 
-  [System.Obsolete]
-  private async void WriteOverride(string param, GpsCanRow? row) {
+  private async Task WriteOverrideAsync(string param, GpsCanRow? row) {
     if (row == null) {
       return;
     }
@@ -83,9 +81,11 @@ public partial class ConfigGPSOrderViewModel : ParamPageBase {
     }
     try {
       int node = row.NodeID;
-      bool ok = await System.Threading.Tasks.Task.Run(() => comPort.setParam(param, node));
+      var sysid = (byte)comPort.sysidcurrent;
+      var compid = (byte)comPort.compidcurrent;
+      bool ok = await AppState.RunMavCommandAsync(() => comPort.setParam(sysid, compid, param, node));
       Status = ok ? $"{param} = {node}" : "write failed";
-      await System.Threading.Tasks.Task.Run(() => comPort.getParamList());
+      await AppState.RunMavCommandAsync(() => comPort.getParamList());
       OnRefreshed();
       foreach (var f in Fields) {
         f.Reload();

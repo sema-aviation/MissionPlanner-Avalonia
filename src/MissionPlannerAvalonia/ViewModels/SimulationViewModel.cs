@@ -120,9 +120,12 @@ public partial class SimulationViewModel : ViewModelBase, IDisposable {
     }
   }
 
-  public void SetHome(double lat, double lng) {
+  public void SetHome(double lat, double lng, bool fetchAltitude = true) {
     HomeLat = lat;
     HomeLng = lng;
+    if (!fetchAltitude) {
+      return;
+    }
     _ = Task.Run(() => {
       double alt = 0;
       try {
@@ -156,14 +159,22 @@ public partial class SimulationViewModel : ViewModelBase, IDisposable {
   private string BuildHome() => string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3}",
       HomeLat, HomeLng, HomeAlt, Heading);
 
-  private void OnLog(string line) => Dispatcher.UIThread.Post(() => {
-    var next = Log + line + "\n";
-    if (next.Length > _maxLogChars) {
-      next = next[^_maxLogChars..];
+  private void OnLog(string line) {
+    if (_disposed) {
+      return;
     }
-    Log = next;
-    Status = line;
-  });
+    Dispatcher.UIThread.Post(() => {
+      if (_disposed) {
+        return;
+      }
+      var next = Log + line + "\n";
+      if (next.Length > _maxLogChars) {
+        next = next[^_maxLogChars..];
+      }
+      Log = next;
+      Status = line;
+    });
+  }
 
   [RelayCommand(CanExecute = nameof(CanStartStop))]
   private async Task StartStop() {
@@ -177,7 +188,8 @@ public partial class SimulationViewModel : ViewModelBase, IDisposable {
     }
 
     try {
-      Settings.Instance["sitl_download_version"] = SelectedChannelIndex.ToString();
+      Settings.Instance["sitl_download_version"] =
+          SelectedChannelIndex.ToString(CultureInfo.InvariantCulture);
     } catch {
 
     }

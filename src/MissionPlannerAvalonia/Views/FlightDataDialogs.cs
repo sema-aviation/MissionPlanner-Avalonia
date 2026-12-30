@@ -33,16 +33,20 @@ public class RawSensorWindow : Window {
   }
 
   private void Refresh() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null) {
-      _text.Text = "No vehicle state.";
-      return;
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null) {
+        _text.Text = "No vehicle state.";
+        return;
+      }
+      string altUnit = MissionPlanner.CurrentState.AltUnit ?? "m";
+      _text.Text =
+          $"Accel (mg)\n  X {cs.ax,10:0.0}\n  Y {cs.ay,10:0.0}\n  Z {cs.az,10:0.0}\n\n" +
+          $"Gyro (deg/s)\n  X {cs.gx,10:0.000}\n  Y {cs.gy,10:0.000}\n  Z {cs.gz,10:0.000}\n\n" +
+          $"Mag\n  X {cs.mx,10:0.0}\n  Y {cs.my,10:0.0}\n  Z {cs.mz,10:0.0}\n\n" +
+          $"Baro\n  Press {cs.press_abs,8:0.00} Pa\n  Temp  {cs.press_temp,8} °C\n  Alt   {cs.alt,8:0.00} {altUnit}";
+    } catch {
     }
-    _text.Text =
-        $"Accel (mg)\n  X {cs.ax,10:0.0}\n  Y {cs.ay,10:0.0}\n  Z {cs.az,10:0.0}\n\n" +
-        $"Gyro (deg/s)\n  X {cs.gx,10:0.000}\n  Y {cs.gy,10:0.000}\n  Z {cs.gz,10:0.000}\n\n" +
-        $"Mag\n  X {cs.mx,10:0.0}\n  Y {cs.my,10:0.0}\n  Z {cs.mz,10:0.0}\n\n" +
-        $"Baro\n  Press {cs.press_abs,8:0.00} Pa\n  Temp  {cs.press_temp,8} °C\n  Alt   {cs.alt,8:0.00} m";
   }
 }
 
@@ -134,17 +138,21 @@ public class EKFStatusWindow : Window {
   }
 
   private void Refresh() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null) {
-      return;
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null) {
+        return;
+      }
+      var vals = new[] { cs.ekfvelv, cs.ekfposhor, cs.ekfposvert, cs.ekfcompv, cs.ekfteralt };
+      for (int i = 0; i < _rows.Length; i++) {
+        double raw = double.IsFinite(vals[i]) ? vals[i] * 100.0 : 0;
+        var v = (int)Math.Clamp(raw, 0, 100);
+        _rows[i].bar.Value = v;
+        _rows[i].bar.Foreground = v > 80 ? Brushes.Red : v > 50 ? Brushes.Orange : Brushes.LimeGreen;
+      }
+      _flags.Text = "Flags: 0x" + cs.ekfflags.ToString("X");
+    } catch {
     }
-    var vals = new[] { cs.ekfvelv, cs.ekfposhor, cs.ekfposvert, cs.ekfcompv, cs.ekfteralt };
-    for (int i = 0; i < _rows.Length; i++) {
-      var v = (int)(vals[i] * 100);
-      _rows[i].bar.Value = v;
-      _rows[i].bar.Foreground = v > 80 ? Brushes.Red : v > 50 ? Brushes.Orange : Brushes.LimeGreen;
-    }
-    _flags.Text = "Flags: 0x" + cs.ekfflags.ToString("X");
   }
 }
 
@@ -176,17 +184,21 @@ public class VibrationWindow : Window {
   }
 
   private void Refresh() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null) {
-      return;
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null) {
+        return;
+      }
+      var vals = new[] { cs.vibex, cs.vibey, cs.vibez };
+      for (int i = 0; i < _rows.Length; i++) {
+        double raw = double.IsFinite(vals[i]) ? vals[i] : 0;
+        var v = (int)Math.Clamp(raw, 0, 100);
+        _rows[i].bar.Value = v;
+        _rows[i].bar.Foreground = v > 60 ? Brushes.Red : v > 30 ? Brushes.Orange : Brushes.LimeGreen;
+      }
+      _clips.Text = $"Clipping: {cs.vibeclip0} / {cs.vibeclip1} / {cs.vibeclip2}";
+    } catch {
     }
-    var vals = new[] { cs.vibex, cs.vibey, cs.vibez };
-    for (int i = 0; i < _rows.Length; i++) {
-      var v = (int)vals[i];
-      _rows[i].bar.Value = v;
-      _rows[i].bar.Foreground = v > 60 ? Brushes.Red : v > 30 ? Brushes.Orange : Brushes.LimeGreen;
-    }
-    _clips.Text = $"Clipping: {cs.vibeclip0} / {cs.vibeclip1} / {cs.vibeclip2}";
   }
 }
 
@@ -256,86 +268,111 @@ public class PrearmStatusWindow : Window {
     Refresh();
   }
 
-  private void SetBanner(Color accent, string glyph, string state, string summary) {
-    _banner.Background = new SolidColorBrush(accent, 0.12);
-    _banner.BorderBrush = new SolidColorBrush(accent, 0.55);
-    var accentBrush = new SolidColorBrush(accent);
+  private static readonly IBrush _cardBg = new SolidColorBrush(Color.Parse("#242427"));
+  private static readonly IBrush _cardFg = new SolidColorBrush(Color.Parse("#EDEDED"));
+  private static readonly IBrush _failBrush = new SolidColorBrush(_failColor);
+  private static readonly IBrush _okBrush = new SolidColorBrush(_okColor);
+  private static readonly IBrush _mutedBrush = new SolidColorBrush(_mutedColor);
+  private static readonly IBrush _okBg = new SolidColorBrush(_okColor, 0.12);
+  private static readonly IBrush _okBorder = new SolidColorBrush(_okColor, 0.55);
+  private static readonly IBrush _failBg = new SolidColorBrush(_failColor, 0.12);
+  private static readonly IBrush _failBorder = new SolidColorBrush(_failColor, 0.55);
+  private static readonly IBrush _mutedBg = new SolidColorBrush(_mutedColor, 0.12);
+  private static readonly IBrush _mutedBorder = new SolidColorBrush(_mutedColor, 0.55);
+  private int _lastMsgCount = -1;
+  private bool? _lastPrearmOk;
+
+  private void SetBanner(IBrush bg, IBrush border, IBrush accent, string glyph, string state, string summary) {
+    _banner.Background = bg;
+    _banner.BorderBrush = border;
     _icon.Text = glyph;
-    _icon.Foreground = accentBrush;
+    _icon.Foreground = accent;
     _state.Text = state;
-    _state.Foreground = accentBrush;
+    _state.Foreground = accent;
     _summary.Text = summary;
   }
 
   private static Border MakeCheckCard(string text) => new() {
-    Background = new SolidColorBrush(Color.Parse("#242427")),
-    BorderBrush = new SolidColorBrush(_failColor),
+    Background = _cardBg,
+    BorderBrush = _failBrush,
     BorderThickness = new Avalonia.Thickness(3, 0, 0, 0),
     CornerRadius = new Avalonia.CornerRadius(3),
     Padding = new Avalonia.Thickness(11, 8),
     Margin = new Avalonia.Thickness(0, 0, 0, 8),
     Child = new TextBlock {
       Text = text,
-      Foreground = new SolidColorBrush(Color.Parse("#EDEDED")),
+      Foreground = _cardFg,
       TextWrapping = TextWrapping.Wrap,
       FontSize = 13,
     },
   };
 
   private void Refresh() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null) {
-      SetBanner(_mutedColor, "–", "No Vehicle", "Not connected.");
-      _checks.ItemsSource = null;
-      _empty.Text = "Connect a vehicle to see arming checks.";
-      _empty.IsVisible = true;
-      return;
-    }
-
-    bool ok = cs.prearmstatus;
-
-    var failures = new List<Control>();
-
-    (DateTime time, string message)[] msgs;
     try {
-      msgs = cs.messages?.ToArray() ?? Array.Empty<(DateTime, string)>();
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null) {
+        if (_lastPrearmOk != null || _lastMsgCount != -2) {
+          _lastPrearmOk = null;
+          _lastMsgCount = -2;
+          SetBanner(_mutedBg, _mutedBorder, _mutedBrush, "–", "No Vehicle", "Not connected.");
+          _checks.ItemsSource = null;
+          _empty.Text = "Connect a vehicle to see arming checks.";
+          _empty.IsVisible = true;
+        }
+        return;
+      }
+
+      bool ok = cs.prearmstatus;
+      int msgCount = cs.messages?.Count ?? 0;
+      if (_lastPrearmOk == ok && _lastMsgCount == msgCount) {
+        return;
+      }
+
+      (DateTime time, string message)[] msgs;
+      try {
+        msgs = cs.messages?.ToArray() ?? Array.Empty<(DateTime, string)>();
+      } catch {
+        return;
+      }
+      _lastPrearmOk = ok;
+      _lastMsgCount = msgs.Length;
+
+      var failures = new List<Control>();
+      var seen = new HashSet<string>();
+      foreach (var m in msgs.Reverse()) {
+        var text = m.message?.Trim();
+        if (string.IsNullOrEmpty(text)) {
+          continue;
+        }
+
+        if (text.IndexOf("arm", StringComparison.OrdinalIgnoreCase) < 0 ||
+            text.IndexOf("disarm", StringComparison.OrdinalIgnoreCase) >= 0) {
+          continue;
+        }
+
+        if (seen.Add(text)) {
+          failures.Add(MakeCheckCard(text));
+        }
+      }
+
+      if (ok) {
+        SetBanner(_okBg, _okBorder, _okBrush, "✓", "Ready to Arm", "All prearm checks passing.");
+      } else {
+        SetBanner(_failBg, _failBorder, _failBrush, "⚠", "Not Ready to Arm",
+            failures.Count > 0
+                ? $"{failures.Count} failing check{(failures.Count == 1 ? "" : "s")}."
+                : "Waiting for check results.");
+      }
+
+      if (failures.Count == 0) {
+        _checks.ItemsSource = null;
+        _empty.Text = ok ? "No blocking checks. Vehicle is ready." : "No prearm messages received yet.";
+        _empty.IsVisible = true;
+      } else {
+        _empty.IsVisible = false;
+        _checks.ItemsSource = failures;
+      }
     } catch {
-      return;
-    }
-
-    var seen = new HashSet<string>();
-    foreach (var m in msgs.Reverse()) {
-      var text = m.message?.Trim();
-      if (string.IsNullOrEmpty(text)) {
-        continue;
-      }
-
-      if (text.IndexOf("arm", StringComparison.OrdinalIgnoreCase) < 0 ||
-          text.IndexOf("disarm", StringComparison.OrdinalIgnoreCase) >= 0) {
-        continue;
-      }
-
-      if (seen.Add(text)) {
-        failures.Add(MakeCheckCard(text));
-      }
-    }
-
-    if (ok) {
-      SetBanner(_okColor, "✓", "Ready to Arm", "All prearm checks passing.");
-    } else {
-      SetBanner(_failColor, "⚠", "Not Ready to Arm",
-          failures.Count > 0
-              ? $"{failures.Count} failing check{(failures.Count == 1 ? "" : "s")}."
-              : "Waiting for check results.");
-    }
-
-    if (failures.Count == 0) {
-      _checks.ItemsSource = null;
-      _empty.Text = ok ? "No blocking checks. Vehicle is ready." : "No prearm messages received yet.";
-      _empty.IsVisible = true;
-    } else {
-      _empty.IsVisible = false;
-      _checks.ItemsSource = failures;
     }
   }
 }

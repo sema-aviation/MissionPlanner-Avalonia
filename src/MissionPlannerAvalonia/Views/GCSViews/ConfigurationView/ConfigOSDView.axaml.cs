@@ -29,6 +29,7 @@ public partial class ConfigOSDView : UserControl {
       while (ctrl != null && ctrl != _canvas) {
         if (ctrl.DataContext is OsdItemVm item) {
           _drag = item;
+          _drag.BeginDrag();
           e.Pointer.Capture(_canvas);
           MoveTo(e);
           break;
@@ -44,9 +45,17 @@ public partial class ConfigOSDView : UserControl {
     }
   }
 
-  private void OnPointerReleased(object? sender, PointerReleasedEventArgs e) {
+  [Obsolete]
+  private async void OnPointerReleased(object? sender, PointerReleasedEventArgs e) {
+    var dragged = _drag;
     _drag = null;
     e.Pointer.Capture(null);
+    if (dragged != null) {
+      try {
+        await dragged.CommitDragAsync();
+      } catch {
+      }
+    }
   }
 
   private void MoveTo(PointerEventArgs e) {

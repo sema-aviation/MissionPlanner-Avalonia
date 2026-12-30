@@ -397,7 +397,7 @@ public class AuditRegressionTests {
     Assert.Equal((byte)MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT, unpacked[1].Frame);
   }
 
-  [Fact]
+  [AvaloniaFact]
   public void FlightDataViewModel_RefreshModesForFirmware_loads_ArduPlane_and_QuadPlane_modes() {
     using var fd = new FlightDataViewModel();
     fd.RefreshModesForFirmware(MissionPlanner.ArduPilot.Firmwares.ArduPlane);
@@ -455,5 +455,223 @@ public class AuditRegressionTests {
             MissionPlanner.ArduPilot.APFirmware.RELEASE_TYPES.OFFICIAL, 140, 2_097_152);
     Assert.NotNull(picked);
     Assert.Equal("CubeOrange", picked!.Platform);
+  }
+
+  [Fact]
+  public async Task AppState_RunMavCommandAsync_holds_MavCommandLock_across_async_body() {
+    var enteredFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var secondStarted = false;
+
+    var first = AppState.RunMavCommandAsync(async () => {
+      enteredFirst.TrySetResult();
+      await releaseFirst.Task;
+      return 42;
+    });
+
+    await enteredFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var second = AppState.RunMavCommandAsync(async () => {
+      secondStarted = true;
+      await Task.Yield();
+    });
+
+    await Task.Delay(50);
+    Assert.False(secondStarted);
+
+    releaseFirst.TrySetResult();
+    Assert.Equal(42, await first.WaitAsync(TimeSpan.FromSeconds(5)));
+    await second.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.True(secondStarted);
+  }
+
+  [AvaloniaFact]
+  public async Task FlightPlanner_SaveFileAsync_writes_Home_at_seq0_and_LoadFileAsync_restores_Home_and_1based_Seq() {
+    using var vm = new FlightPlannerViewModel();
+    vm.HomeLat = 41.005;
+    vm.HomeLng = 28.975;
+    vm.HomeAlt = 55;
+    vm.Waypoints.Add(new WpRow {
+      Command = (ushort)MAVLink.MAV_CMD.TAKEOFF,
+      Frame = (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
+      Lat = 41.006,
+      Lng = 28.976,
+      Alt = 30,
+    });
+    vm.Waypoints.Add(new WpRow {
+      Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+      Frame = (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
+      Lat = 41.008,
+      Lng = 28.979,
+      Alt = 60,
+    });
+
+    var path = Path.Combine(Path.GetTempPath(), $"mp_home_seq0_{Guid.NewGuid():N}.waypoints");
+    try {
+      await vm.SaveFileAsync(path);
+      var lines = File.ReadAllLines(path);
+      Assert.Equal(4, lines.Length); // header + seq0 Home + 2 WPs
+      Assert.StartsWith("0\t1\t0\t16\t", lines[1]); // seq=0, current=1, GLOBAL(0), WAYPOINT(16)
+      Assert.StartsWith("1\t", lines[2]);
+      Assert.StartsWith("2\t", lines[3]);
+
+      using var loaded = new FlightPlannerViewModel();
+      await loaded.LoadFileAsync(path);
+      Assert.Equal(41.005, loaded.HomeLat, 4);
+      Assert.Equal(28.975, loaded.HomeLng, 4);
+      Assert.Equal(55, loaded.HomeAlt, 1);
+      Assert.Equal(2, loaded.Waypoints.Count);
+      Assert.Equal(1, loaded.Waypoints[0].Seq);
+      Assert.Equal(2, loaded.Waypoints[1].Seq);
+      Assert.Equal((ushort)MAVLink.MAV_CMD.TAKEOFF, loaded.Waypoints[0].Command);
+      Assert.Equal((ushort)MAVLink.MAV_CMD.WAYPOINT, loaded.Waypoints[1].Command);
+    } finally {
+      if (File.Exists(path)) {
+        File.Delete(path);
+      }
+    }
+  }
+
+  [Fact]
+  public void FlightPlanner_ReCalcFence_populates_vertex_counts_in_P1() {
+    var rows = new List<WpRow> {
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, Lat = 41.0, Lng = 29.0 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, Lat = 41.0, Lng = 29.1 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, Lat = 41.1, Lng = 29.1 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, Lat = 41.1, Lng = 29.0 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION, Lat = 41.02, Lng = 29.02 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION, Lat = 41.02, Lng = 29.04 },
+      new() { Command = (ushort)MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION, Lat = 41.04, Lng = 29.04 },
+    };
+
+    FlightPlannerViewModel.ReCalcFence(rows);
+
+    for (int i = 0; i < 4; i++) {
+      Assert.Equal(4, rows[i].P1);
+    }
+    for (int i = 4; i < 7; i++) {
+      Assert.Equal(3, rows[i].P1);
+    }
+  }
+
+  [Fact]
+  public void RawParams_IsProtectedParam_flags_all_calibration_and_system_params() {
+    foreach (var name in new[] {
+      "FORMAT_VERSION", "SYSID_SW_MREV", "GND_ABS_PRESS", "GND_TEMP",
+      "ARSPD_OFFSET", "WP_TOTAL", "CMD_TOTAL", "FENCE_TOTAL", "LOG_LASTFILE",
+    }) {
+      Assert.True(RawParamsViewModel.IsProtectedParam(name));
+      Assert.True(RawParamsViewModel.IsProtectedParam(name.ToLowerInvariant()));
+    }
+    Assert.False(RawParamsViewModel.IsProtectedParam("WPNAV_SPEED"));
+    Assert.False(RawParamsViewModel.IsProtectedParam("BATT_CAPACITY"));
+  }
+
+  [AvaloniaFact]
+  public void HudControl_renders_alerts_and_HudMessage_without_throwing() {
+    var hud = new HudControl {
+      Width = 420,
+      Height = 280,
+      LinkLost = true,
+      Failsafe = true,
+      BatteryRemaining = 12,
+      HudMessage = "PreArm: Compass not calibrated",
+      EkfStatus = 0.85,
+      VibeMax = 65.0,
+      VibeClipTotal = 42,
+    };
+    var win = new Avalonia.Controls.Window { Width = 420, Height = 280, Content = hud };
+    win.Show();
+    try {
+      hud.Measure(new Avalonia.Size(420, 280));
+      hud.Arrange(new Avalonia.Rect(0, 0, 420, 280));
+      hud.InvalidateVisual();
+    } finally {
+      win.Close();
+    }
+  }
+
+  [Fact]
+  public void ConfigHWIDViewModel_Load_skips_NaN_and_negative_values() {
+    var param = AppState.comPort.MAV.param;
+    var hadBad = param.ContainsKey("TEST_BAD_DEVID");
+    var hadNeg = param.ContainsKey("TEST_NEG_DEVID");
+    try {
+      param["TEST_BAD_DEVID"] = new MAVLink.MAVLinkParam("TEST_BAD_DEVID", float.NaN, MAVLink.MAV_PARAM_TYPE.REAL32);
+      param["TEST_NEG_DEVID"] = new MAVLink.MAVLinkParam("TEST_NEG_DEVID", -5f, MAVLink.MAV_PARAM_TYPE.REAL32);
+      var vm = new MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView.ConfigHWIDViewModel();
+      Assert.DoesNotContain(vm.Devices, d => d.ParamName == "TEST_BAD_DEVID");
+      Assert.DoesNotContain(vm.Devices, d => d.ParamName == "TEST_NEG_DEVID");
+    } finally {
+      if (!hadBad) {
+        param.RemoveAll(p => p.Name == "TEST_BAD_DEVID");
+      }
+      if (!hadNeg) {
+        param.RemoveAll(p => p.Name == "TEST_NEG_DEVID");
+      }
+    }
+  }
+
+  [Fact]
+  public void ConfigAC_FenceViewModel_switches_between_RTL_ALT_cm_and_RTL_ALT_M() {
+    var param = AppState.comPort.MAV.param;
+    var hadRtlM = param.ContainsKey("RTL_ALT_M");
+    try {
+      param.RemoveAll(p => p.Name == "RTL_ALT_M");
+      var vmCm = new MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView.ConfigAC_FenceViewModel();
+      Assert.Equal("RTL_ALT", vmCm.RtlAlt.Name);
+      Assert.Contains("[cm]", vmCm.RtlAltLabel);
+
+      param["RTL_ALT_M"] = new MAVLink.MAVLinkParam("RTL_ALT_M", 25f, MAVLink.MAV_PARAM_TYPE.REAL32);
+      var vmM = new MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView.ConfigAC_FenceViewModel();
+      Assert.Equal("RTL_ALT_M", vmM.RtlAlt.Name);
+      Assert.Contains("[m]", vmM.RtlAltLabel);
+    } finally {
+      if (!hadRtlM) {
+        param.RemoveAll(p => p.Name == "RTL_ALT_M");
+      }
+    }
+  }
+
+  [Fact]
+  public async Task MavLinkTransportRelease_ReleaseStream_closes_stream_off_thread() {
+    Assert.True(await MavLinkTransportRelease.ReleaseStream(null));
+
+    var stub = new StubSerialStream();
+    bool ok = await MavLinkTransportRelease.ReleaseStream(stub).WaitAsync(TimeSpan.FromSeconds(5));
+    Assert.True(ok);
+    Assert.True(stub.Closed);
+    Assert.True(stub.Disposed);
+  }
+
+  private sealed class StubSerialStream : MissionPlanner.Comms.ICommsSerial {
+    public bool Closed { get; private set; }
+    public bool Disposed { get; private set; }
+    public Stream BaseStream => Stream.Null;
+    public int BaudRate { get; set; }
+    public int BytesToRead => 0;
+    public int BytesToWrite => 0;
+    public int DataBits { get; set; }
+    public bool DtrEnable { get; set; }
+    public bool IsOpen => !Closed;
+    public string PortName { get; set; } = "STUB";
+    public int ReadBufferSize { get; set; }
+    public int ReadTimeout { get; set; }
+    public bool RtsEnable { get; set; }
+    public int WriteBufferSize { get; set; }
+    public int WriteTimeout { get; set; }
+    public void Close() => Closed = true;
+    public void DiscardInBuffer() { }
+    public void Dispose() => Disposed = true;
+    public void Open() => Closed = false;
+    public int Read(byte[] buffer, int offset, int count) => 0;
+    public int ReadByte() => -1;
+    public int ReadChar() => -1;
+    public string ReadExisting() => "";
+    public string ReadLine() => "";
+    public void Write(string text) { }
+    public void Write(byte[] buffer, int offset, int count) { }
+    public void WriteLine(string text) { }
+    public void toggleDTR() { }
   }
 }

@@ -84,65 +84,73 @@ public partial class FlightDataView : UserControl {
   }
 
   private async void OnGaugeDoubleTapped(object? sender, TappedEventArgs e) {
-    if (sender is not Gauge g || g.Name == null || !_gaugeKeys.TryGetValue(g.Name, out var key)) {
-      return;
+    try {
+      if (sender is not Gauge g || g.Name == null || !_gaugeKeys.TryGetValue(g.Name, out var key)) {
+        return;
+      }
+      var minStr = await Services.Dialogs.InputBox("Set Min", "Enter Min value",
+          g.Min.ToString(CultureInfo.InvariantCulture));
+      if (minStr != null
+          && double.TryParse(minStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var mn)
+          && double.IsFinite(mn)) {
+        g.Min = mn;
+        Settings.Instance[key + "MIN"] = mn.ToString(CultureInfo.InvariantCulture);
+      }
+      var maxStr = await Services.Dialogs.InputBox("Set Max", "Enter Max value",
+          g.Max.ToString(CultureInfo.InvariantCulture));
+      if (maxStr != null
+          && double.TryParse(maxStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var mx)
+          && double.IsFinite(mx)) {
+        g.Max = mx;
+        Settings.Instance[key + "MAX"] = mx.ToString(CultureInfo.InvariantCulture);
+      }
+      ApplyGaugeSettings();
+    } catch {
     }
-    var minStr = await Services.Dialogs.InputBox("Set Min", "Enter Min value",
-        g.Min.ToString(CultureInfo.InvariantCulture));
-    if (minStr != null
-        && double.TryParse(minStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var mn)) {
-      g.Min = mn;
-      Settings.Instance[key + "MIN"] = mn.ToString(CultureInfo.InvariantCulture);
-    }
-    var maxStr = await Services.Dialogs.InputBox("Set Max", "Enter Max value",
-        g.Max.ToString(CultureInfo.InvariantCulture));
-    if (maxStr != null
-        && double.TryParse(maxStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var mx)) {
-      g.Max = mx;
-      Settings.Instance[key + "MAX"] = mx.ToString(CultureInfo.InvariantCulture);
-    }
-    ApplyGaugeSettings();
   }
 
   private async void OnQuickViewDoubleTapped(object? sender, TappedEventArgs e) {
-    if (DataContext is not FlightDataViewModel vm) {
-      return;
-    }
+    try {
+      if (DataContext is not FlightDataViewModel vm) {
+        return;
+      }
 
-    QuickItem? item = (e.Source as Control)?.DataContext as QuickItem;
-    if (item == null) {
-      return;
-    }
-    var owner = TopLevel.GetTopLevel(this) as Window;
-    if (owner == null) {
-      return;
-    }
-    var fields = vm.QuickFieldList();
-    var list = new ListBox {
-      ItemsSource = fields.ConvertAll(f => f.desc),
-      Height = 480,
-      MinWidth = 360,
-    };
-    int cur = fields.FindIndex(f => f.name == item.Field);
-    if (cur >= 0) {
-      list.SelectedIndex = cur;
-    }
-    var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right };
-    var dlg = new Window {
-      Title = "Display This",
-      Width = 420,
-      Height = 560,
-      WindowStartupLocation = WindowStartupLocation.CenterOwner,
-      Content = new StackPanel {
-        Margin = new Avalonia.Thickness(10),
-        Spacing = 8,
-        Children = { new ScrollViewer { Content = list, Height = 480 }, ok },
-      },
-    };
-    ok.Click += (_, _) => dlg.Close(true);
-    list.DoubleTapped += (_, _) => dlg.Close(true);
-    if (await dlg.ShowDialog<bool>(owner) && list.SelectedIndex >= 0) {
-      vm.SetQuickField(item, fields[list.SelectedIndex].name);
+      QuickItem? item = (e.Source as Control)?.DataContext as QuickItem;
+      if (item == null) {
+        return;
+      }
+      var owner = TopLevel.GetTopLevel(this) as Window;
+      if (owner == null) {
+        return;
+      }
+      var fields = vm.QuickFieldList();
+      var list = new ListBox {
+        ItemsSource = fields.ConvertAll(f => f.desc),
+        Height = 480,
+        MinWidth = 360,
+      };
+      int cur = fields.FindIndex(f => f.name == item.Field);
+      if (cur >= 0) {
+        list.SelectedIndex = cur;
+      }
+      var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right };
+      var dlg = new Window {
+        Title = "Display This",
+        Width = 420,
+        Height = 560,
+        WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        Content = new StackPanel {
+          Margin = new Avalonia.Thickness(10),
+          Spacing = 8,
+          Children = { new ScrollViewer { Content = list, Height = 480 }, ok },
+        },
+      };
+      ok.Click += (_, _) => dlg.Close(true);
+      list.DoubleTapped += (_, _) => dlg.Close(true);
+      if (await dlg.ShowDialog<bool>(owner) && list.SelectedIndex >= 0) {
+        vm.SetQuickField(item, fields[list.SelectedIndex].name);
+      }
+    } catch {
     }
   }
 
@@ -157,6 +165,7 @@ public partial class FlightDataView : UserControl {
     }
     if (_mapVm != null) {
       _mapVm.TrackClearRequested -= _fdMap.ClearTrack;
+      _mapVm.GuidedTargetUpdated -= _fdMap.SetGuidedTarget;
       _mapVm.PropertyChanged -= OnMapVmChanged;
       _mapVm.TuningSampled -= OnTuningSampled;
       _mapVm.TuningFieldsChanged -= OnTuningFieldsChanged;
@@ -165,6 +174,7 @@ public partial class FlightDataView : UserControl {
     if (_mapVm != null) {
       _fdMap.AutoPan = _mapVm.AutoPan;
       _mapVm.TrackClearRequested += _fdMap.ClearTrack;
+      _mapVm.GuidedTargetUpdated += _fdMap.SetGuidedTarget;
       _mapVm.PropertyChanged += OnMapVmChanged;
       _mapVm.TuningSampled += OnTuningSampled;
       _mapVm.TuningFieldsChanged += OnTuningFieldsChanged;
@@ -177,8 +187,9 @@ public partial class FlightDataView : UserControl {
       return;
     }
     var selected = _fdTabs.SelectedItem as TabItem;
-    _mapVm.IsStatusTabActive = string.Equals(
-        selected?.Header?.ToString(), "Status", StringComparison.OrdinalIgnoreCase);
+    string header = selected?.Header?.ToString() ?? "Quick";
+    _mapVm.ActiveSubTab = header;
+    _mapVm.IsStatusTabActive = string.Equals(header, "Status", StringComparison.OrdinalIgnoreCase);
   }
 
   private void OnMapVmChanged(object? _, System.ComponentModel.PropertyChangedEventArgs e) {
@@ -238,46 +249,49 @@ public partial class FlightDataView : UserControl {
   }
 
   private async void OnTuningPickClick(object? sender, RoutedEventArgs e) {
-    if (DataContext is not FlightDataViewModel vm
-        || TopLevel.GetTopLevel(this) is not Window owner) {
-      return;
-    }
-    var fields = vm.TuningFieldList();
-    var panel = new WrapPanel { Orientation = Orientation.Vertical, MaxHeight = 520 };
-    var boxes = new List<CheckBox>();
-    foreach (var (name, desc) in fields) {
-      var cb = new CheckBox {
-        Content = desc,
-        Tag = name,
-        IsChecked = vm.IsTuningField(name),
-        Width = 200,
-        FontSize = 11,
-      };
-      boxes.Add(cb);
-      panel.Children.Add(cb);
-    }
-    var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right };
-    var dlg = new Window {
-      Title = "Tuning — pick fields",
-      Width = 680,
-      Height = 600,
-      WindowStartupLocation = WindowStartupLocation.CenterOwner,
-      Content = new DockPanel {
-        Margin = new Avalonia.Thickness(10),
-        Children = {
-          ok,
-          new ScrollViewer {
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            Content = panel,
+    try {
+      if (DataContext is not FlightDataViewModel vm
+          || TopLevel.GetTopLevel(this) is not Window owner) {
+        return;
+      }
+      var fields = vm.TuningFieldList();
+      var panel = new WrapPanel { Orientation = Orientation.Vertical, MaxHeight = 520 };
+      var boxes = new List<CheckBox>();
+      foreach (var (name, desc) in fields) {
+        var cb = new CheckBox {
+          Content = desc,
+          Tag = name,
+          IsChecked = vm.IsTuningField(name),
+          Width = 200,
+          FontSize = 11,
+        };
+        boxes.Add(cb);
+        panel.Children.Add(cb);
+      }
+      var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right };
+      var dlg = new Window {
+        Title = "Tuning — pick fields",
+        Width = 680,
+        Height = 600,
+        WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        Content = new DockPanel {
+          Margin = new Avalonia.Thickness(10),
+          Children = {
+            ok,
+            new ScrollViewer {
+              HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+              Content = panel,
+            },
           },
         },
-      },
-    };
-    DockPanel.SetDock(ok, Dock.Bottom);
-    ok.Click += (_, _) => dlg.Close(true);
-    if (await dlg.ShowDialog<bool>(owner)) {
-      vm.SetTuningFields(boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Tag!));
-      vm.Tuning = true;
+      };
+      DockPanel.SetDock(ok, Dock.Bottom);
+      ok.Click += (_, _) => dlg.Close(true);
+      if (await dlg.ShowDialog<bool>(owner)) {
+        vm.SetTuningFields(boxes.Where(b => b.IsChecked == true).Select(b => (string)b.Tag!));
+        vm.Tuning = true;
+      }
+    } catch {
     }
   }
 
@@ -369,7 +383,11 @@ public partial class FlightDataView : UserControl {
       && bool.TryParse(Settings.Instance["tabcontrolmultiline"], out var b) && b;
 
   private void SetTabMultiLine(TabControl tabs, bool on) {
-    tabs.ItemsPanel = on ? new FuncTemplate<Panel?>(() => new WrapPanel()) : _defaultTabPanel;
+    if (on) {
+      tabs.ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel());
+    } else if (_defaultTabPanel != null) {
+      tabs.ItemsPanel = _defaultTabPanel;
+    }
   }
 
   private ContextMenu BuildTabMenu(TabControl tabs) {

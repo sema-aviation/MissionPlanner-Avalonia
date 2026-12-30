@@ -302,7 +302,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
 
     PersistConnectSettings();
 
-    _bytesTotal = 0;
+    Interlocked.Exchange(ref _bytesTotal, 0);
     Interlocked.Exchange(ref _bytesIn, 0);
     Interlocked.Exchange(ref _bytesUseful, 0);
     lock (_msgLock) {
@@ -338,19 +338,19 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
     _running = false;
     var comm = _comm;
     _comm = null;
-    try {
-      comm?.Close();
-    } catch {
+    if (comm != null) {
+      _ = Services.MavLinkTransportRelease.ReleaseStream(comm);
     }
-    try {
-      comm?.Dispose();
-    } catch {
-    }
-    try {
-      _worker?.Join(1000);
-    } catch {
-    }
+    var worker = _worker;
     _worker = null;
+    if (worker != null) {
+      _ = Task.Run(() => {
+        try {
+          worker.Join(1000);
+        } catch {
+        }
+      });
+    }
   }
 
   [Obsolete]
@@ -389,7 +389,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
           }
           lastRecv = DateTime.Now;
           Interlocked.Add(ref _bytesIn, read);
-          _bytesTotal += read;
+          Interlocked.Add(ref _bytesTotal, read);
 
           if (!isRtcm) {
             SendData(buffer, (ushort)read);
@@ -570,7 +570,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
     var buse = Interlocked.Exchange(ref _bytesUseful, 0);
     InputRate = bin + " bps";
     OutputRate = buse + " bps sent";
-    Injected = _bytesTotal + " bytes";
+    Injected = Interlocked.Read(ref _bytesTotal) + " bytes";
 
     var sb = new StringBuilder();
     lock (_msgLock) {
@@ -589,7 +589,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
   }
 
   [RelayCommand]
-  private void RestartSurveyIn() {
+  private async Task RestartSurveyIn() {
     _basePos = PointLatLngAlt.Zero;
     SurveyInStatus = "Survey In: restarting";
     SurveyInColor = _idleBrush;
@@ -602,11 +602,16 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
       return;
     }
 
+    bool m8p = M8p130Plus;
+    int surveyTime = ParseInt(SurveyInTime);
+    double surveyAcc = ParseDouble(SurveyInAcc);
+    var basePos = _basePos;
     try {
-      _ubx.SetupBasePos(comm, _basePos, 0, 0, true);
-      _ubx.SetupM8P(comm, M8p130Plus);
-      _ubx.SetupBasePos(comm, _basePos,
-          ParseInt(SurveyInTime), ParseDouble(SurveyInAcc), false);
+      await Task.Run(() => {
+        _ubx.SetupBasePos(comm, basePos, 0, 0, true);
+        _ubx.SetupM8P(comm, m8p);
+        _ubx.SetupBasePos(comm, basePos, surveyTime, surveyAcc, false);
+      });
     } catch (Exception ex) {
       Status = "Restart failed: " + ex.Message;
     }
@@ -631,27 +636,35 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
   }
 
   [RelayCommand]
-  private void UseBasePos(BasePosRow? row) {
+  private async Task UseBasePos(BasePosRow? row) {
     if (row == null) {
       return;
     }
 
+    PointLatLngAlt basePos;
     try {
-      _basePos = new PointLatLngAlt(ParseDouble(row.Lat), ParseDouble(row.Long),
-          ParseDouble(row.Alt), row.Name);
+      double lat = ParseDouble(row.Lat);
+      double lng = ParseDouble(row.Long);
+      double alt = ParseDouble(row.Alt);
+      basePos = new PointLatLngAlt(lat, lng, alt, row.Name);
     } catch {
       Status = "Base position row has invalid numbers.";
       return;
     }
 
+    _basePos = basePos;
     Settings.Instance["base_pos"] = string.Format(CultureInfo.InvariantCulture,
         "{0},{1},{2},{3}", _basePos.Lat, _basePos.Lng, _basePos.Alt, row.Name);
 
     var comm = _comm;
     if (comm != null && comm.IsOpen && comm is SerialPort) {
+      int surveyTime = ParseInt(SurveyInTime);
+      double surveyAcc = ParseDouble(SurveyInAcc);
       try {
-        _ubx.SetupBasePos(comm, _basePos, ParseInt(SurveyInTime), ParseDouble(SurveyInAcc), false);
-        _ubx.poll_msg(comm, 0x06, 0x71);
+        await Task.Run(() => {
+          _ubx.SetupBasePos(comm, basePos, surveyTime, surveyAcc, false);
+          _ubx.poll_msg(comm, 0x06, 0x71);
+        });
       } catch (Exception ex) {
         Status = "Apply base position failed: " + ex.Message;
         return;
@@ -897,7 +910,10 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecyc
       int.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : 0;
 
   private static double ParseDouble(string s) =>
-      double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : 0;
+      double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v)
+          && double.IsFinite(v)
+          ? v
+          : 0;
 
   private void Fail(string message) {
     _running = false;

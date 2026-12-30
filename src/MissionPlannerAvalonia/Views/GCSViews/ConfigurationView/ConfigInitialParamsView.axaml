@@ -46,8 +46,8 @@
 
       <TextBlock Classes="fieldlbl" Text="{Binding Status}" TextWrapping="Wrap" Foreground="{DynamicResource MpAccentBrush}" />
 
-      <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False" IsVisible="{Binding HasResults}"
-                CanUserResizeColumns="True" Height="280" MinHeight="160">
+      <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False" IsReadOnly="True"
+                IsVisible="{Binding HasResults}" CanUserResizeColumns="True" Height="280" MinHeight="160">
         <DataGrid.Columns>
           <DataGridTextColumn Header="Parameter" Binding="{Binding Name}" Width="*" />
           <DataGridTextColumn Header="Current" Binding="{Binding Current}" Width="120" />

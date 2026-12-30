@@ -116,22 +116,25 @@ public class TlogPlayer {
   }
 
   public void Seek(double fraction) {
-    if (!IsOpen) {
+    var pkts = _packets;
+    if (!IsOpen || pkts.Count == 0) {
       return;
     }
 
     fraction = Math.Clamp(fraction, 0.0, 1.0);
     var target = TimeSpan.FromSeconds(Duration.TotalSeconds * fraction);
 
-    var idx = _packets.Count - 1;
-    for (var i = 0; i < _packets.Count; i++) {
-      if (_packets[i].rxtime - _start >= target) {
-        idx = i;
-        break;
+    int lo = 0, hi = pkts.Count - 1;
+    while (lo < hi) {
+      int mid = (lo + hi) >> 1;
+      if (pkts[mid].rxtime - _start < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
       }
     }
 
-    _index = idx;
+    Volatile.Write(ref _index, lo);
   }
 
   public void Close() {
@@ -152,34 +155,65 @@ public class TlogPlayer {
 
   void PlaybackLoop() {
     try {
-      while (!_stop && _index < _packets.Count) {
-        while (_paused && !_stop) {
-          Thread.Sleep(20);
-        }
+      long lastProgressTick = 0;
+      long paceStartWall = System.Diagnostics.Stopwatch.GetTimestamp();
+      DateTime paceStartLog = _packets.Count > 0 ? _packets[Math.Min(Volatile.Read(ref _index), _packets.Count - 1)].rxtime : DateTime.MinValue;
+      double paceSpeed = _speed;
 
-        if (_stop) {
+      while (!_stop) {
+        int idx = Volatile.Read(ref _index);
+        if (idx >= _packets.Count) {
           break;
         }
+        if (_paused) {
+          while (_paused && !_stop) {
+            Thread.Sleep(20);
+          }
+          if (_stop) {
+            break;
+          }
+          idx = Volatile.Read(ref _index);
+          if (idx >= _packets.Count) {
+            break;
+          }
+          paceStartWall = System.Diagnostics.Stopwatch.GetTimestamp();
+          paceStartLog = _packets[idx].rxtime;
+          paceSpeed = _speed;
+        }
 
-        var msg = _packets[_index];
+        var msg = _packets[idx];
         Packet?.Invoke(msg);
 
+        long nowTick = Environment.TickCount64;
         var duration = Duration.TotalSeconds;
-        if (duration > 0) {
+        if (duration > 0 && nowTick - lastProgressTick >= 66) {
+          lastProgressTick = nowTick;
           Progress?.Invoke(Math.Clamp((msg.rxtime - _start).TotalSeconds / duration, 0.0, 1.0));
         }
 
-        var current = msg.rxtime;
-        _index++;
-        if (_index >= _packets.Count) {
+        int nextIdx = idx + 1;
+        Interlocked.CompareExchange(ref _index, nextIdx, idx);
+        if (nextIdx >= _packets.Count) {
           break;
         }
 
-        var ms = (_packets[_index].rxtime - current).TotalMilliseconds / _speed;
-        SleepChunked(ms);
+        if (Math.Abs(_speed - paceSpeed) > 1e-6 || Volatile.Read(ref _index) != nextIdx) {
+          paceStartWall = System.Diagnostics.Stopwatch.GetTimestamp();
+          paceStartLog = _packets[Math.Min(Volatile.Read(ref _index), _packets.Count - 1)].rxtime;
+          paceSpeed = _speed;
+          continue;
+        }
+
+        double targetWallMs = (_packets[nextIdx].rxtime - paceStartLog).TotalMilliseconds / paceSpeed;
+        double elapsedWallMs = (System.Diagnostics.Stopwatch.GetTimestamp() - paceStartWall)
+            * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        double sleepMs = targetWallMs - elapsedWallMs;
+        if (sleepMs >= 5.0) {
+          SleepChunked(sleepMs);
+        }
       }
 
-      if (!_stop && _index >= _packets.Count) {
+      if (!_stop && Volatile.Read(ref _index) >= _packets.Count) {
         Progress?.Invoke(1.0);
       }
     } finally {

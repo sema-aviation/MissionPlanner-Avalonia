@@ -98,7 +98,8 @@ public class Hsi : Control {
     DrawCenter(ctx, $"{((int)Math.Round(heading) % 360 + 360) % 360:000}",
         new Point(c.X, c.Y - rInside / 2), font * 1.1, Brushes.White);
     if (wpDist > 0) {
-      DrawCenter(ctx, $"{wpDist:0} m", new Point(c.X, c.Y + rInside / 2), font, Brushes.Cyan);
+      string distUnit = MissionPlanner.CurrentState.DistanceUnit ?? "m";
+      DrawCenter(ctx, $"{wpDist:0} {distUnit}", new Point(c.X, c.Y + rInside / 2), font, Brushes.Cyan);
     }
   }
 

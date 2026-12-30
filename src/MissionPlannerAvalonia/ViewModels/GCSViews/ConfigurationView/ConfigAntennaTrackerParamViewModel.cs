@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -111,7 +112,12 @@ public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IBackst
     Setup();
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-    _timer.Tick += (_, _) => Tick();
+    _timer.Tick += (_, _) => {
+      try {
+        Tick();
+      } catch {
+      }
+    };
   }
 
   public void OnActivated() {
@@ -162,8 +168,8 @@ public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IBackst
 
   private void Tick() {
     var cs = comPort.MAV.cs;
-    YawPwm = ((int)cs.ch1out).ToString();
-    PitchPwm = ((int)cs.ch2out).ToString();
+    YawPwm = float.IsFinite(cs.ch1out) ? ((int)cs.ch1out).ToString(CultureInfo.InvariantCulture) : "0";
+    PitchPwm = float.IsFinite(cs.ch2out) ? ((int)cs.ch2out).ToString(CultureInfo.InvariantCulture) : "0";
   }
 
   private static double Map(double x, double inMin, double inMax, double outMin, double outMax) {
@@ -191,8 +197,12 @@ public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IBackst
       WriteStatus = "offline";
       return;
     }
+    if (!double.IsFinite(output)) {
+      WriteStatus = "Invalid servo output.";
+      return;
+    }
     try {
-      await Task.Run(() => comPort.doCommand(comPort.MAV.sysid, comPort.MAV.compid,
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(comPort.MAV.sysid, comPort.MAV.compid,
           MAVLink.MAV_CMD.DO_SET_SERVO, servo, (float)output, 0, 0, 0, 0, 0));
     } catch (Exception ex) {
       WriteStatus = ex.Message;
@@ -215,14 +225,14 @@ public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IBackst
       PitchP, PitchI, PitchD, PitchImax, PitchSlewTime,
     };
     try {
-      foreach (var f in fields) {
-        if (!f.Exists) {
-          continue;
+      await AppState.RunMavCommandAsync(() => {
+        foreach (var f in fields) {
+          if (!f.Exists) {
+            continue;
+          }
+          comPort.setParam(f.Name, f.Value, true);
         }
-        var name = f.Name;
-        var value = f.Value;
-        await Task.Run(() => comPort.setParam(name, value, true));
-      }
+      });
       WriteStatus = "✓";
     } catch (Exception ex) {
       WriteStatus = ex.Message;

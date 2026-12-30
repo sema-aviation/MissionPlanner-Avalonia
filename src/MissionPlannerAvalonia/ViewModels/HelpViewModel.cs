@@ -30,5 +30,12 @@ public partial class HelpViewModel : ViewModelBase {
     }
   }
 
+  [RelayCommand]
+  private void OpenUrl(string? url) {
+    if (!string.IsNullOrWhiteSpace(url)) {
+      Services.Dialogs.OpenUrl(url);
+    }
+  }
+
   private bool CanCheck() => !IsChecking;
 }

@@ -19,7 +19,14 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycl
   private string _input = "";
 
   [ObservableProperty]
-  private string _status = "Terminal pauses live MAVLink polling while active.";
+  private string _status = "Terminal is idle. Click 'Enable Terminal' to pause MAVLink polling and talk raw serial.";
+
+  [ObservableProperty]
+  private bool _terminalActive;
+
+  public string ToggleLabel => TerminalActive ? "Disable Terminal (Resume MAVLink)" : "Enable Terminal (Pause MAVLink)";
+
+  partial void OnTerminalActiveChanged(bool value) => OnPropertyChanged(nameof(ToggleLabel));
 
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
@@ -30,16 +37,43 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycl
 
   public void OnActivated() {
     _active = true;
-    _timer.Start();
+    if (TerminalActive) {
+      _timer.Start();
+    }
   }
 
   public void OnDeactivated() {
     _active = false;
+    DisableTerminal();
+  }
+
+  [RelayCommand]
+  private void ToggleTerminal() {
+    if (TerminalActive) {
+      DisableTerminal();
+      return;
+    }
+    if (!IsConnected) {
+      Status = "Not connected — open the serial/MAVLink link first.";
+      return;
+    }
+    _comPort.giveComport = true;
+    TerminalActive = true;
+    Status = "Terminal ACTIVE (MAVLink polling paused).";
+    _timer.Start();
+  }
+
+  private void DisableTerminal() {
     _timer.Stop();
+    if (TerminalActive) {
+      TerminalActive = false;
+      _comPort.giveComport = false;
+      Status = "Terminal disabled — MAVLink polling resumed.";
+    }
   }
 
   private void Pump() {
-    if (!_active || !_comPort.giveComport) {
+    if (!_active || !TerminalActive || !_comPort.giveComport) {
       return;
     }
     ICommsSerial port = _comPort.BaseStream;
@@ -78,7 +112,11 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycl
   }
 
   [RelayCommand]
-  private void Send() {
+  private async System.Threading.Tasks.Task Send() {
+    if (!TerminalActive || !_comPort.giveComport) {
+      Status = "Click 'Enable Terminal' first so raw text does not corrupt MAVLink telemetry.";
+      return;
+    }
     ICommsSerial port = _comPort.BaseStream;
     if (port == null || !port.IsOpen) {
       Status = "Not connected — open the serial/MAVLink link first.";
@@ -86,20 +124,21 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycl
     }
 
     string line = Input ?? "";
+    Input = "";
     try {
-      if (line == "+++") {
-        port.Write(line);
-      } else {
-        port.Write(line + "\r");
-      }
+      await System.Threading.Tasks.Task.Run(() => {
+        if (line == "+++") {
+          port.Write(line);
+        } else {
+          port.Write(line + "\r");
+        }
+      });
 
       Append("\n" + line + "\n");
       Status = "Sent.";
     } catch {
       Status = "Error writing to com port.";
     }
-
-    Input = "";
   }
 
   [RelayCommand]
@@ -107,5 +146,5 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycl
     Output = "";
   }
 
-  public void Dispose() => _timer.Stop();
+  public void Dispose() => DisableTerminal();
 }

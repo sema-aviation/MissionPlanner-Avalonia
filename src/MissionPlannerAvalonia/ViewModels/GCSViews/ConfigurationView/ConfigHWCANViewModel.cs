@@ -9,7 +9,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigHWCANViewModel : ViewModelBase {
+public partial class ConfigHWCANViewModel : ViewModelBase, IBackstageLifecycle {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _suppress;
 
@@ -29,6 +29,10 @@ public partial class ConfigHWCANViewModel : ViewModelBase {
   public ConfigHWCANViewModel() {
     Activate();
   }
+
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() { }
 
   public void Activate() {
     _suppress = true;
@@ -83,8 +87,18 @@ public partial class ConfigHWCANViewModel : ViewModelBase {
       DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, "Save All Config");
 
   [RelayCommand(CanExecute = nameof(FactoryResetArmed))]
-  private System.Threading.Tasks.Task FactoryReset() =>
-      DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 2, 0, "Reset config");
+  private async System.Threading.Tasks.Task FactoryReset() {
+    if (!IsConnected) {
+      Status = "Not connected — open a link first.";
+      return;
+    }
+    if (!await Services.Dialogs.Confirm(
+        "Reset All Parameters",
+        "Reset all autopilot parameters to factory defaults?")) {
+      return;
+    }
+    await DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 2, 0, "Reset config");
+  }
 
   private async System.Threading.Tasks.Task DoCommandAsync(
       MAVLink.MAV_CMD cmd, float p1, float p2, string label) {
@@ -93,9 +107,9 @@ public partial class ConfigHWCANViewModel : ViewModelBase {
       return;
     }
     try {
-      await AppState.RunMavCommandAsync(() =>
+      bool ok = await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, cmd, p1, p2, 0, 0, 0, 0, 0, false));
-      Status = label + " sent.";
+      Status = ok ? label + " succeeded." : label + " rejected.";
     } catch (Exception ex) {
       Status = label + " failed: " + ex.Message;
     }

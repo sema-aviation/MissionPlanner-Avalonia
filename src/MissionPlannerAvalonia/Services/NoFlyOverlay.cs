@@ -8,13 +8,18 @@ using System.Xml;
 using System.Xml.Linq;
 using Mapsui;
 using Mapsui.Layers;
+using Mapsui.Nts;
 using Mapsui.Projections;
 using Mapsui.Styles;
+using NetTopologySuite.Geometries;
 
 namespace MissionPlannerAvalonia.Services;
 
 public static class NoFlyOverlay {
   private static readonly Color _noFlyRed = new(220, 0, 0, 255);
+  private static readonly VectorStyle _noFlyOutlineStyle = new() {
+    Line = new Pen(_noFlyRed, 2.5),
+  };
 
   public static ILayer? BuildLayer(string path, string name = "NoFly") {
     var rings = LoadPolygons(path);
@@ -72,25 +77,13 @@ public static class NoFlyOverlay {
     if (pts.Count < 2) {
       return;
     }
-    var dot = new SymbolStyle {
-      SymbolType = SymbolType.Ellipse,
-      Fill = new Brush(_noFlyRed),
-      SymbolScale = 6.0 / 30.0,
-    };
-    for (int i = 1; i < pts.Count; i++) {
-      var a = pts[i - 1];
-      var b = pts[i];
-      double dx = b.X - a.X;
-      double dy = b.Y - a.Y;
-      double len = Math.Sqrt(dx * dx + dy * dy);
-      int steps = Math.Clamp((int)(len / 3.0), 1, 600);
-      for (int s = 0; s <= steps; s++) {
-        double t = (double)s / steps;
-        var f = new PointFeature(new MPoint(a.X + dx * t, a.Y + dy * t));
-        f.Styles.Add(dot);
-        layer.Add(f);
-      }
+    var coords = new Coordinate[pts.Count];
+    for (int i = 0; i < pts.Count; i++) {
+      coords[i] = new Coordinate(pts[i].X, pts[i].Y);
     }
+    var feature = new GeometryFeature { Geometry = new LineString(coords) };
+    feature.Styles.Add(_noFlyOutlineStyle);
+    layer.Add(feature);
   }
 
   private static string ReadKmlText(string path) {

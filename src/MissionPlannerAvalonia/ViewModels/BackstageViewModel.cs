@@ -49,6 +49,10 @@ public partial class BackstagePage : ObservableObject {
   [ObservableProperty]
   private bool _isExpanded = true;
 
+  public string ExpandGlyph => IsHeader ? (IsExpanded ? "▾" : "▸") : "";
+
+  partial void OnIsExpandedChanged(bool value) => OnPropertyChanged(nameof(ExpandGlyph));
+
   public Func<bool>? VisibleWhen { get; }
 
   [ObservableProperty]
@@ -90,6 +94,8 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
   private readonly string? _persistKey;
   private readonly bool _ownsParamLoading;
   private bool _screenActive;
+  private bool _initializedSelection;
+  private bool _lastGotAllParams;
   private bool _disposed;
 
   public GCSViews.ConfigurationView.ConfigParamLoadingViewModel ParamLoading { get; }
@@ -112,7 +118,14 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
     };
     _paramLoadTimer.Tick += (_, _) => {
       try {
-        ShowParamLoading = AppState.IsConnected && !ParamLoading.GotAllParams;
+        bool gotAll = ParamLoading.GotAllParams;
+        ShowParamLoading = AppState.IsConnected && !gotAll;
+        if (gotAll && !_lastGotAllParams) {
+          _lastGotAllParams = true;
+          RefreshVisibility();
+        } else if (!gotAll) {
+          _lastGotAllParams = false;
+        }
       } catch {
       }
     };
@@ -124,6 +137,13 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
     }
     _screenActive = active;
     if (active) {
+      _lastGotAllParams = ParamLoading.GotAllParams;
+      ShowParamLoading = AppState.IsConnected && !_lastGotAllParams;
+      RefreshVisibility();
+      if (!_initializedSelection || SelectedPage == null) {
+        _initializedSelection = true;
+        SelectFirst();
+      }
       ParamLoading.OnActivated();
       _paramLoadTimer.Start();
       if (SelectedPage?.CreatedContent is IBackstageLifecycle lc) {
@@ -153,14 +173,40 @@ public partial class BackstageViewModel : ViewModelBase, IDisposable {
     if (_disposed) {
       return;
     }
-    if (Dispatcher.UIThread.CheckAccess()) {
+    void Handle() {
+      if (_disposed) {
+        return;
+      }
+      _lastGotAllParams = false;
+      var previouslySelected = SelectedPage;
+      foreach (var p in Pages) {
+        if (p.RequiresConnection && p.CreatedContent != null) {
+          p.DisposeContent();
+        }
+      }
       RefreshVisibility();
+      if (previouslySelected != null && previouslySelected.Visible && previouslySelected.RequiresConnection) {
+        if (_screenActive) {
+          var content = previouslySelected.Content;
+          CurrentContent = content;
+          if (content is IBackstageLifecycle lc) {
+            lc.OnActivated();
+          }
+        } else {
+          CurrentContent = null;
+        }
+      } else if (_initializedSelection && SelectedPage == null && _screenActive) {
+        SelectFirst();
+      }
+    }
+    if (Dispatcher.UIThread.CheckAccess()) {
+      Handle();
     } else {
-      Dispatcher.UIThread.Post(RefreshVisibility);
+      Dispatcher.UIThread.Post(Handle);
     }
   }
 
-  protected void RefreshVisibility() {
+  public void RefreshVisibility() {
     if (_disposed) {
       return;
     }

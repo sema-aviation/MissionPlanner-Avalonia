@@ -24,11 +24,38 @@
               <TextBlock Grid.Column="0" Text="{Binding Label}" Classes="fieldlbl" ToolTip.Tip="{Binding Description}" TextWrapping="Wrap" Margin="0,0,8,0" VerticalAlignment="Center" />
 
               <Grid Grid.Column="1" IsVisible="{Binding Name, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsNumeric}">
-                  <Slider MinWidth="280" Minimum="32" Maximum="4096" Value="{Binding Value}" />
-                  <TextBlock Text="{Binding Value, StringFormat='0'}" VerticalAlignment="Center" Foreground="White" />
-                </StackPanel>
+                <NumericUpDown
+                  IsVisible="{Binding IsNumeric}"
+                  MinWidth="200"
+                  HorizontalAlignment="Left"
+                  Value="{Binding Value}"
+                  Minimum="{Binding Min}"
+                  Maximum="{Binding Max}"
+                  Increment="{Binding Increment}"
+                  FormatString="0.######"
+                />
                 <ComboBox IsVisible="{Binding IsCombo}" MinWidth="200" ItemsSource="{Binding Options}" SelectedItem="{Binding SelectedOption}" />
+                <Button
+                  IsVisible="{Binding IsBitmask}"
+                  MinWidth="200"
+                  HorizontalAlignment="Left"
+                  HorizontalContentAlignment="Left"
+                  Content="{Binding BitmaskSummary}"
+                >
+                  <Button.Flyout>
+                    <Flyout>
+                      <ScrollViewer MaxHeight="320">
+                        <ItemsControl ItemsSource="{Binding BitOptions}">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="cv:BitOption">
+                              <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSet}" />
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </Flyout>
+                  </Button.Flyout>
+                </Button>
               </Grid>
 
               <TextBlock Grid.Column="2" Text="{Binding Status}" Foreground="{DynamicResource MpAccentBrush}" VerticalAlignment="Center" Margin="8,0" />

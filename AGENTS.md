@@ -51,7 +51,7 @@ Known upstream hazards every contributor must account for:
 
 ## 6. Toolchain, Style & Verification
 
-- **SDK:** `.NET 10` (`global.json`). Keep all `Avalonia.*` packages aligned at `11.3.18` (`Avalonia.Controls.DataGrid` stays at `11.3.13`; do **not** bump to Avalonia 12 while Mapsui 5.1 is in use).
+- **SDK:** `.NET 10` (`global.json`). Keep all `Avalonia.*` packages aligned at `11.3.24` (`Avalonia.Controls.DataGrid` stays at `11.3.13`; do **not** bump to Avalonia 12 while Mapsui 5.1 is in use).
 - **Style:** Google C# Style Guide (2-space indent, 100 cols, K&R braces, System-first usings, `_camelCase` private fields, file-scoped namespaces).
 - **Commits:** Conventional Commits (`fix:`, `feat:`, `perf:`, `docs:`, `test:`, `build:`, `ci:`, `refactor:`), concise one-line subject.
 - **Required verification before committing or opening a PR:**

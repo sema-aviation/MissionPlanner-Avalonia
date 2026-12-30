@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -43,23 +44,30 @@ public partial class ConfigDroneCanView : UserControl {
   }
 
   private async void OnFirmwareUpdate(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || DataContext is not ConfigDroneCanViewModel vm) {
+    if (DataContext is not ConfigDroneCanViewModel vm) {
       return;
     }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null) {
+        return;
+      }
 
-    var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
-      Title = "Select node firmware",
-      AllowMultiple = false,
-      FileTypeFilter = new[] {
-        new FilePickerFileType("DroneCAN firmware") { Patterns = new[] { "*.bin", "*.apj" } },
-        new FilePickerFileType("All files") { Patterns = new[] { "*" } },
-      },
-    });
+      var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+        Title = "Select node firmware",
+        AllowMultiple = false,
+        FileTypeFilter = new[] {
+          new FilePickerFileType("DroneCAN firmware") { Patterns = new[] { "*.bin", "*.apj" } },
+          new FilePickerFileType("All files") { Patterns = new[] { "*" } },
+        },
+      });
 
-    var path = files.FirstOrDefault()?.TryGetLocalPath();
-    if (path != null) {
-      await vm.UpdateFirmwareAsync(path);
+      var path = files.FirstOrDefault()?.TryGetLocalPath();
+      if (path != null) {
+        await vm.UpdateFirmwareAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.NodeStatus = "Firmware picker failed: " + ex.Message;
     }
   }
 }

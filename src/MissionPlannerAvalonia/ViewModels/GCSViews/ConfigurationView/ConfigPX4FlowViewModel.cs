@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -16,10 +17,11 @@ using SdPixelFormat = System.Drawing.Imaging.PixelFormat;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
+public partial class ConfigPX4FlowViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private OpticalFlow? _flow;
   private bool _focusmode;
+  private volatile bool _disposed;
 
   [ObservableProperty]
   private WriteableBitmap? _image;
@@ -42,11 +44,48 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    _flow = new OpticalFlow(_comPort, (byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent);
-    _flow.newImage += OnNewImage;
+    StartFlow();
+  }
+
+  public void OnActivated() {
+    if (_disposed || _flow != null || !OperatingSystem.IsWindows() || !IsConnected) {
+      return;
+    }
+    StartFlow();
+  }
+
+  public void OnDeactivated() {
+    StopFlow();
+  }
+
+  private void StartFlow() {
+    try {
+      _flow = new OpticalFlow(_comPort, (byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent);
+      _flow.newImage += OnNewImage;
+    } catch (Exception ex) {
+      Status = "PX4Flow start failed: " + ex.Message;
+    }
+  }
+
+  private void StopFlow() {
+    var flow = _flow;
+    _flow = null;
+    if (flow != null) {
+      flow.newImage -= OnNewImage;
+      _ = Task.Run(() => {
+        try {
+          flow.CalibrationMode(false);
+          flow.Close();
+        } catch {
+        }
+      });
+    }
   }
 
   private void OnNewImage(object? sender, OpticalFlow.ImageEventHandle e) {
+    if (_disposed) {
+      return;
+    }
     try {
       int width = e.Image.Width;
       int height = e.Image.Height;
@@ -56,13 +95,19 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
       }
 
       Dispatcher.UIThread.Post(() => {
+        if (_disposed) {
+          wb.Dispose();
+          return;
+        }
         var prev = Image;
         Image = wb;
         prev?.Dispose();
         Status = $"Receiving image ({width}x{height}).";
       });
     } catch (Exception ex) {
-      Dispatcher.UIThread.Post(() => Status = "PX4Flow image error: " + ex.Message);
+      if (!_disposed) {
+        Dispatcher.UIThread.Post(() => Status = "PX4Flow image error: " + ex.Message);
+      }
     }
   }
 
@@ -102,26 +147,25 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void ToggleFocus() {
-    if (_flow == null) {
+  private async Task ToggleFocus() {
+    var flow = _flow;
+    if (flow == null) {
       return;
     }
 
     _focusmode = !_focusmode;
-    _flow.CalibrationMode(_focusmode);
-    FocusLabel = _focusmode ? "Video" : "Focus";
+    bool mode = _focusmode;
+    FocusLabel = mode ? "Video" : "Focus";
+    try {
+      await Task.Run(() => flow.CalibrationMode(mode));
+    } catch (Exception ex) {
+      Status = "Calibration mode failed: " + ex.Message;
+    }
   }
 
   public void Dispose() {
-    if (_flow != null) {
-      _flow.newImage -= OnNewImage;
-      try {
-        _flow.CalibrationMode(false);
-        _flow.Close();
-      } catch {
-      }
-      _flow = null;
-    }
+    _disposed = true;
+    StopFlow();
     var img = Image;
     Image = null;
     img?.Dispose();

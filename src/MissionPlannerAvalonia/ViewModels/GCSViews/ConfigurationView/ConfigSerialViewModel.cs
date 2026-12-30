@@ -41,12 +41,19 @@ public partial class ConfigSerialViewModel : ViewModelBase {
     Ports.Clear();
 
     int serialPorts = 0;
-    foreach (var key in _comPort.MAV.param.Keys) {
-      if (key.StartsWith("SERIAL") && key.EndsWith("_BAUD")) {
-        if (int.TryParse(key.Substring(6, 1), out var port) && port > serialPorts) {
-          serialPorts = port;
+    try {
+      foreach (var key in _comPort.MAV.param.Keys.ToArray()) {
+        if (key.StartsWith("SERIAL", StringComparison.Ordinal)
+            && key.EndsWith("_BAUD", StringComparison.Ordinal)) {
+          string numStr = key.Substring(6, key.Length - 6 - 5);
+          if (int.TryParse(numStr, System.Globalization.NumberStyles.Integer,
+                  System.Globalization.CultureInfo.InvariantCulture, out var port)
+              && port > serialPorts) {
+            serialPorts = port;
+          }
         }
       }
+    } catch {
     }
 
     var fw = _comPort.MAV.cs.firmware.ToString();
@@ -240,13 +247,14 @@ public partial class SerialPortRow : ObservableObject {
     OptionsText = string.Join(" / ", OptionBits.Where(b => b.IsSet).Select(b => b.Label));
   }
 
-  private void SetParam(string name, double value) {
+  private async void SetParam(string name, double value) {
     if (_comPort.BaseStream?.IsOpen != true) {
       Status = "offline";
       return;
     }
     try {
-      bool ok = _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, name, value);
+      bool ok = await AppState.RunMavCommandAsync(() =>
+          _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, name, value));
       Status = ok ? "✓" : "write failed";
     } catch (Exception ex) {
       Status = ex.Message;

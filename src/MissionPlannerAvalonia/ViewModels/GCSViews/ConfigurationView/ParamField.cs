@@ -197,6 +197,9 @@ public partial class ParamField : ObservableObject {
   [Obsolete]
   partial void OnValueChanged(double value) {
     OnPropertyChanged(nameof(IsOutOfRange));
+    if (_suppress) {
+      return;
+    }
     if (IsNumeric) {
       Push(value);
     }
@@ -204,7 +207,7 @@ public partial class ParamField : ObservableObject {
 
   [Obsolete]
   partial void OnCheckedChanged(bool value) {
-    if (!IsBool) {
+    if (_suppress || !IsBool) {
       return;
     }
     double v = value ? 1 : 0;
@@ -216,7 +219,7 @@ public partial class ParamField : ObservableObject {
 
   [Obsolete]
   partial void OnSelectedOptionChanged(ParamOption? value) {
-    if (!IsCombo || value == null) {
+    if (_suppress || !IsCombo || value == null) {
       return;
     }
     _suppress = true;
@@ -241,7 +244,7 @@ public partial class ParamField : ObservableObject {
     }
     try {
       var name = Name;
-      bool ok = await Task.Run(() => _comPort.setParam(name, v, true));
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.setParam(name, v, true));
       Status = ok ? "✓" : "write failed";
     } catch (Exception ex) {
       Status = ex.Message;

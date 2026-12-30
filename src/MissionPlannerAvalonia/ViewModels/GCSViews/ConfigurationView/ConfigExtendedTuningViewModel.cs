@@ -138,7 +138,8 @@ public partial class ConfigExtendedTuningViewModel : TuningPageBase {
 
     bool differs = (rllP?.Value != pitP?.Value) || (rllI?.Value != pitI?.Value)
                    || (rllD?.Value != pitD?.Value)
-                   || comPort.MAV.param.ContainsKey("H_SWASH_TYPE");
+                   || comPort.MAV.param.ContainsKey("H_SWASH_TYPE")
+                   || comPort.MAV.param.ContainsKey("H_SW_TYPE");
     LockRollPitch = !differs;
   }
 

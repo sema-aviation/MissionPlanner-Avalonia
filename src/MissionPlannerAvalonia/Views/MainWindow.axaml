@@ -153,6 +153,13 @@
           DataContext="{Binding Connection}"
         >
           <ComboBox
+            Width="150"
+            IsVisible="{Binding HasMultipleVehicles}"
+            ItemsSource="{Binding Vehicles}"
+            SelectedItem="{Binding SelectedVehicle}"
+            ToolTip.Tip="Active MAVLink vehicle/component"
+          />
+          <ComboBox
             Width="180"
             ItemsSource="{Binding Ports}"
             SelectedItem="{Binding SelectedPort}"

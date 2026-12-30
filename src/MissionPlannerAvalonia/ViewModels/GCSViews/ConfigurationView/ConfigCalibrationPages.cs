@@ -15,9 +15,10 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposable {
+public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _inCalibrate;
+  private bool _starting;
   private MAVLink.ACCELCAL_VEHICLE_POS _pos;
   private int _sub1 = -1;
   private int _sub2 = -1;
@@ -45,18 +46,34 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
   [ObservableProperty]
   private string _userMessage = "";
 
-  [ObservableProperty]
-  private string _log = "";
-
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
+
+  public void OnActivated() {
+    if (!_inCalibrate) {
+      AccelButtonEnabled = true;
+      AccelButtonText = "Calibrate Accel";
+      LevelButtonText = "Calibrate Level";
+      SimpleButtonText = "Simple Accel Cal";
+    }
+  }
+
+  public void OnDeactivated() => StopCalibration();
 
   [RelayCommand]
   private async Task CalibrateAccel() {
+    if (_starting) {
+      return;
+    }
+
     if (_inCalibrate) {
+      if (_pos == 0) {
+        return;
+      }
       try {
-        await Task.Run(() => _comPort.sendPacket(
+        var pos = _pos;
+        await AppState.RunMavCommandAsync(() => _comPort.sendPacket(
             new MAVLink.mavlink_command_long_t {
-              param1 = (float)_pos,
+              param1 = (float)pos,
               command = (ushort)MAVLink.MAV_CMD.ACCELCAL_VEHICLE_POS,
             },
             _comPort.sysidcurrent,
@@ -74,9 +91,9 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
     }
 
     UserMessage = "";
-    Log = "";
+    _pos = 0;
+    _starting = true;
     try {
-      _inCalibrate = true;
       _sub1 = _comPort.SubscribeToPacketType(
           MAVLink.MAVLINK_MSG_ID.STATUSTEXT,
           ReceivedPacket,
@@ -88,8 +105,7 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent);
 
-      AppendLog("Sending accel calibration command…");
-      bool ok = await Task.Run(() => _comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.doCommand(
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,
@@ -100,10 +116,13 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
         return;
       }
 
+      _inCalibrate = true;
       AccelButtonText = "Click when Done";
     } catch (Exception) {
       StopCalibration();
-      await Dialogs.Alert("Error", "Failed to level");
+      await Dialogs.Alert("Error", "Failed to start accelerometer calibration");
+    } finally {
+      _starting = false;
     }
   }
 
@@ -138,11 +157,9 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
   }
 
   private void UpdateUserMessage(string message) {
-    if (message.ToLower().Contains("place vehicle") || message.ToLower().Contains("calibration")) {
-      Dispatcher.UIThread.Post(() => {
-        UserMessage = message;
-        AppendLog(message);
-      });
+    if (message.Contains("place vehicle", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("calibration", StringComparison.OrdinalIgnoreCase)) {
+      Dispatcher.UIThread.Post(() => UserMessage = message);
     }
   }
 
@@ -154,15 +171,13 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
     }
 
     try {
-      AppendLog("Sending level command…");
-      bool ok = await Task.Run(() => _comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.doCommand(
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,
           0, 0, 0, 0, 2, 0, 0));
       if (ok) {
         LevelButtonText = "Completed";
-        AppendLog("Level calibration accepted.");
       } else {
         await Dialogs.Alert("Error", "Command Failed");
       }
@@ -179,15 +194,13 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
     }
 
     try {
-      AppendLog("Sending simple accelerometer calibration command…");
-      bool ok = await Task.Run(() => _comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.doCommand(
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,
           0, 0, 0, 0, 4, 0, 0));
       if (ok) {
         SimpleButtonText = "Completed";
-        AppendLog("Simple calibration accepted.");
       } else {
         await Dialogs.Alert("Error", "Command Failed");
       }
@@ -198,6 +211,7 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
 
   private void StopCalibration() {
     _inCalibrate = false;
+    _starting = false;
     if (_sub1 != -1) {
       _comPort.UnSubscribeToPacketType(_sub1);
       _sub1 = -1;
@@ -210,43 +224,61 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
 
   public void Deactivate() => StopCalibration();
 
-  private void AppendLog(string line) {
-    void Do() => Log += (Log.Length > 0 ? "\n" : "") + line;
-    if (Dispatcher.UIThread.CheckAccess()) {
-      Do();
-    } else {
-      Dispatcher.UIThread.Post(Do);
-    }
-  }
-
   public void Dispose() => StopCalibration();
 }
 
-public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
+public partial class ConfigCompassViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private int _sub1 = -1;
   private int _sub2 = -1;
   private bool _rebootRequired;
+  private bool _rebootPrompted;
+  private readonly HashSet<byte> _seenCompasses = new();
+  private readonly Dictionary<byte, MAVLink.mavlink_mag_cal_report_t> _calReports = new();
+
+  public ParamField FieldFitness { get; }
 
   public ConfigCompassViewModel() {
     Title = "Compass Priority";
     Intro = "Compass configuration and onboard magnetometer calibration.";
 
-    F("COMPASS_EXTERNAL", "combo");
-    F("COMPASS_EXTERN2", "combo");
-    F("COMPASS_EXTERN3", "combo");
+    F(PickParam("COMPASS_EXTERNAL", "COMPASS1_EXTERN"), "combo");
+    F(PickParam("COMPASS_EXTERN2", "COMPASS2_EXTERN"), "combo");
+    F(PickParam("COMPASS_EXTERN3", "COMPASS3_EXTERN"), "combo");
 
-    F("COMPASS_ORIENT", "combo");
-    F("COMPASS_ORIENT2", "combo");
-    F("COMPASS_ORIENT3", "combo");
+    F(PickParam("COMPASS_ORIENT", "COMPASS1_ORIENT"), "combo");
+    F(PickParam("COMPASS_ORIENT2", "COMPASS2_ORIENT"), "combo");
+    F(PickParam("COMPASS_ORIENT3", "COMPASS3_ORIENT"), "combo");
 
     F("COMPASS_PRIMARY", "combo");
     F("COMPASS_AUTODEC", "bool");
-    F("COMPASS_CAL_FIT", "combo");
+    FieldFitness = new ParamField("COMPASS_CAL_FIT", "combo");
 
     ReloadDeclination();
     LoadCompassFlags();
     BuildCompassList();
   }
+
+  private string PickParam(string primary, string fallback) {
+    try {
+      return comPort.MAV.param.ContainsKey(primary) || !comPort.MAV.param.ContainsKey(fallback)
+          ? primary
+          : fallback;
+    } catch {
+      return primary;
+    }
+  }
+
+  public void OnActivated() {
+    ReloadDeclination();
+    LoadCompassFlags();
+    BuildCompassList();
+    FieldFitness.Reload();
+    foreach (var f in Fields) {
+      f.Reload();
+    }
+  }
+
+  public void OnDeactivated() => StopCal();
 
   public ObservableCollection<CompassPrioRow> Compasses { get; } = new();
 
@@ -290,7 +322,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.setParam(
+      await AppState.RunMavCommandAsync(() => comPort.setParam(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, p.Name, value ? 1 : 0));
     } catch {
     }
@@ -443,7 +475,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent,
           (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_REBOOT_SHUTDOWN,
@@ -510,7 +542,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     if (_rebootRequired) {
       if (await Dialogs.Confirm("Reboot", "Reboot required, reboot now?")) {
         try {
-          await Task.Run(() => comPort.doCommand(
+          await AppState.RunMavCommandAsync(() => comPort.doCommand(
               (byte)comPort.sysidcurrent,
               (byte)comPort.compidcurrent,
               MAVLink.MAV_CMD.PREFLIGHT_REBOOT_SHUTDOWN,
@@ -526,11 +558,15 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      bool started = await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent,
           (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_START_MAG_CAL,
           0, 1, 1, 0, 0, 0, 0));
+      if (!started) {
+        await Dialogs.Alert("Error", "Autopilot rejected MAG CAL command (check armed/compass status).");
+        return;
+      }
     } catch (Exception ex) {
       await Dialogs.Alert(
           "Error",
@@ -542,6 +578,9 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     Prog2 = 0;
     Prog3 = 0;
     MagResult = "";
+    _rebootPrompted = false;
+    _seenCompasses.Clear();
+    _calReports.Clear();
 
     if (_sub1 == -1) {
       _sub1 = comPort.SubscribeToPacketType(
@@ -568,7 +607,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent,
           (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_ACCEPT_MAG_CAL,
@@ -587,7 +626,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent,
           (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_CANCEL_MAG_CAL,
@@ -612,13 +651,14 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
         LargeVehicleHeading.ToString(System.Globalization.CultureInfo.InvariantCulture));
     if (entered == null
         || !double.TryParse(entered, System.Globalization.NumberStyles.Any,
-            System.Globalization.CultureInfo.InvariantCulture, out double value)) {
+            System.Globalization.CultureInfo.InvariantCulture, out double value)
+        || !double.IsFinite(value)) {
       return;
     }
 
     LargeVehicleHeading = value;
     try {
-      bool ok = await Task.Run(() => comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => comPort.doCommand(
           comPort.MAV.sysid,
           comPort.MAV.compid,
           MAVLink.MAV_CMD.FIXED_MAG_CAL_YAW,
@@ -634,15 +674,8 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
   }
 
   [RelayCommand]
-  private async Task QuickPixhawk() {
-    await SetParamSafe("COMPASS_EXTERNAL", 0);
-    await SetParamSafe("COMPASS_ORIENT", 0);
-    MagResult = "Set internal compass orientation for Pixhawk/Cube.";
-  }
-
-  [RelayCommand]
   private async Task WriteDeclination() {
-    if (!IsConnected) {
+    if (!IsConnected || !double.IsFinite(DeclinationDeg)) {
       return;
     }
 
@@ -657,7 +690,7 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      return await Task.Run(() => comPort.setParam(
+      return await AppState.RunMavCommandAsync(() => comPort.setParam(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, name, value));
     } catch {
       return false;
@@ -666,9 +699,10 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
 
   private bool ReceivedPacket(MAVLink.MAVLinkMessage packet) {
     try {
-      if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS
+      if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS
           && packet.data is MAVLink.mavlink_mag_cal_progress_t prog) {
         Dispatcher.UIThread.Post(() => {
+          _seenCompasses.Add(prog.compass_id);
           if (prog.compass_id == 0) {
             Prog1 = prog.completion_pct;
           } else if (prog.compass_id == 1) {
@@ -677,13 +711,16 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
             Prog3 = prog.completion_pct;
           }
         });
-      } else if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT
+      } else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT
           && packet.data is MAVLink.mavlink_mag_cal_report_t rep) {
-        if (rep.compass_id == 0 && rep.ofs_x == 0) {
+        if (rep.compass_id == 0 && rep.ofs_x == 0 && rep.cal_status == 0) {
           return true;
         }
 
         Dispatcher.UIThread.Post(() => {
+          _seenCompasses.Add(rep.compass_id);
+          _calReports[rep.compass_id] = rep;
+
           if (rep.compass_id == 0) {
             Prog1 = 100;
           } else if (rep.compass_id == 1) {
@@ -692,14 +729,29 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
             Prog3 = 100;
           }
 
-          MagResult +=
-              $"id:{rep.compass_id} x:{rep.ofs_x:0.0} y:{rep.ofs_y:0.0} z:{rep.ofs_z:0.0} "
-              + $"fit:{rep.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)rep.cal_status}\n";
+          var sb = new StringBuilder();
+          foreach (var kv in _calReports.OrderBy(k => k.Key)) {
+            var r = kv.Value;
+            sb.AppendLine(
+                $"id:{r.compass_id} x:{r.ofs_x:0.0} y:{r.ofs_y:0.0} z:{r.ofs_z:0.0} "
+                + $"fit:{r.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)r.cal_status}");
+          }
 
-          if (rep.autosaved == 1 && !_rebootRequired) {
+          int expected = Math.Max(_seenCompasses.Count,
+              (UseCompass1 ? 1 : 0) + (UseCompass2 ? 1 : 0) + (UseCompass3 ? 1 : 0));
+          bool allDone = _calReports.Count >= Math.Max(1, expected);
+          bool anySaved = _calReports.Values.Any(r => r.autosaved == 1);
+
+          if (allDone && anySaved) {
+            sb.AppendLine("All compasses calibrated and saved. Please reboot the autopilot.");
+          }
+          MagResult = sb.ToString().TrimEnd();
+
+          if (allDone && anySaved && !_rebootPrompted) {
+            _rebootPrompted = true;
             _rebootRequired = true;
-            MagResult += "Calibration saved. Please reboot the autopilot.\n";
-            _ = Dialogs.Alert("Mag Cal", "Please reboot the autopilot once all compasses finish.");
+            StopCal();
+            _ = Dialogs.Alert("Mag Cal", "Compass calibration finished. Please reboot the autopilot.");
           }
         });
       }
@@ -814,7 +866,7 @@ internal sealed class CompassDevice {
   }
 }
 
-public partial class ConfigESCCalibrationViewModel : ParamPageBase {
+public partial class ConfigESCCalibrationViewModel : ParamPageBase, IBackstageLifecycle {
   public ConfigESCCalibrationViewModel() {
     Title = "ESC Calibration (AC3.3+)";
     Intro = "Configure motor PWM output and run the all-at-once ESC calibration.";
@@ -826,6 +878,15 @@ public partial class ConfigESCCalibrationViewModel : ParamPageBase {
     F("MOT_SPIN_MIN");
     F("MOT_SPIN_MAX");
   }
+
+  public void OnActivated() {
+    CalButtonText = "Calibrate ESCs";
+    foreach (var f in Fields) {
+      f.Reload();
+    }
+  }
+
+  public void OnDeactivated() { }
 
   public string Instructions =>
       "DANGER: REMOVE ALL PROPELLERS FIRST.\n"
@@ -856,7 +917,7 @@ public partial class ConfigESCCalibrationViewModel : ParamPageBase {
     }
 
     try {
-      bool ok = await Task.Run(() => comPort.setParam(
+      bool ok = await AppState.RunMavCommandAsync(() => comPort.setParam(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, "ESC_CALIBRATION", 3));
       if (!ok) {
         Status = "Set param error. Please ensure your version is AC 3.3+.";
@@ -883,14 +944,22 @@ public partial class MotorTestItem : ObservableObject {
   public string Rotation { get; }
 }
 
-public partial class ConfigMotorTestViewModel : ViewModelBase {
+public partial class ConfigMotorTestViewModel : ViewModelBase, IBackstageLifecycle {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private int _motorMax;
+  private bool _propsOffConfirmed;
 
   public ConfigMotorTestViewModel() {
     Title = "Motor Test";
     BuildMotors();
   }
+
+  public void OnActivated() {
+    _propsOffConfirmed = false;
+    BuildMotors();
+  }
+
+  public void OnDeactivated() { }
 
   public string Title { get; }
 
@@ -918,22 +987,50 @@ public partial class ConfigMotorTestViewModel : ViewModelBase {
 
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
+  private async Task<bool> ConfirmMotorSpinAsync() {
+    if (_propsOffConfirmed) {
+      return true;
+    }
+    bool ok = await Dialogs.Confirm(
+        "Motor Test — DANGER",
+        $"Are ALL PROPELLERS REMOVED? This will spin motor(s) at {ThrottlePercent}% throttle for {DurationSec}s.");
+    if (ok) {
+      _propsOffConfirmed = true;
+    }
+    return ok;
+  }
+
   [RelayCommand]
-  private void TestMotor(MotorTestItem? item) {
-    if (item != null) {
-      RunTest(item.TestOrder, ThrottlePercent, DurationSec);
+  private async Task TestMotor(MotorTestItem? item) {
+    if (item != null && await ConfirmMotorSpinAsync()) {
+      await RunTestAsync(item.TestOrder, ThrottlePercent, DurationSec);
     }
   }
 
   [RelayCommand]
-  private void TestAllSequence() {
-    RunTest(1, ThrottlePercent, DurationSec, _motorMax);
+  private async Task TestAllSequence() {
+    if (await ConfirmMotorSpinAsync()) {
+      await RunTestAsync(1, ThrottlePercent, DurationSec, _motorMax);
+    }
   }
 
   [RelayCommand]
-  private void StopAll() {
+  private async Task TestAllMotors() {
+    if (!IsConnected || !await ConfirmMotorSpinAsync()) {
+      return;
+    }
     for (int i = 1; i <= _motorMax; i++) {
-      RunTest(i, 0, 0);
+      await RunTestAsync(i, ThrottlePercent, DurationSec);
+    }
+  }
+
+  [RelayCommand]
+  private async Task StopAll() {
+    if (!IsConnected) {
+      return;
+    }
+    for (int i = 1; i <= _motorMax; i++) {
+      await RunTestAsync(i, 0, 0);
     }
   }
 
@@ -969,7 +1066,7 @@ public partial class ConfigMotorTestViewModel : ViewModelBase {
     Status = ok ? $"MOT_SPIN_MIN set to {value:0.00}." : "Failed to set MOT_SPIN_MIN.";
   }
 
-  private async void RunTest(int motor, int speed, int time, int motorCount = 0) {
+  private async Task RunTestAsync(int motor, int speed, int time, int motorCount = 0) {
     if (!IsConnected) {
       Status = "Connect to a vehicle first.";
       return;
@@ -977,7 +1074,7 @@ public partial class ConfigMotorTestViewModel : ViewModelBase {
 
     try {
 #pragma warning disable CS0612
-      bool ok = await Task.Run(() => _comPort.doMotorTest(
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.doMotorTest(
           motor,
           MAVLink.MOTOR_TEST_THROTTLE_TYPE.MOTOR_TEST_THROTTLE_PERCENT,
           speed,
@@ -1006,7 +1103,7 @@ public partial class ConfigMotorTestViewModel : ViewModelBase {
 
   private async Task<bool> SetParam(string name, double value) {
     try {
-      return await Task.Run(() => _comPort.setParam(
+      return await AppState.RunMavCommandAsync(() => _comPort.setParam(
           (byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, name, value));
     } catch {
       return false;

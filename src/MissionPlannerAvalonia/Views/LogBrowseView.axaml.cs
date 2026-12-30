@@ -144,33 +144,39 @@ public partial class LogBrowseView : UserControl {
       return;
     }
 
-    var expr = vm.FieldExpression?.Trim();
-    if (!string.IsNullOrEmpty(expr) && LogBrowseViewModel.IsExpression(expr)) {
-      vm.Busy = true;
-      vm.Status = $"Graphing {expr}…";
-      try {
-        var curve = await Task.Run(() => vm.ReadExpressionCurve(expr));
-        if (curve is { } c) {
-          var (scale, offset) = ReadTransform();
-          var ys = ApplyTransform(c.ys, scale, offset);
-          Plot.SetSeries($"{expr}{(rightAxis ? " (R)" : "")}{TransformSuffix(scale, offset)}",
-              c.xs, ys, rightAxis: rightAxis);
-          Plot.SetAxisLabels("Time (s)", "Value", "DataFlash");
-          vm.Status = $"Plotted {c.xs.Count} points of {expr}.";
-        } else {
-          vm.Status = $"Could not evaluate '{expr}' (single message type only).";
+    try {
+      var expr = vm.FieldExpression?.Trim();
+      if (!string.IsNullOrEmpty(expr) && LogBrowseViewModel.IsExpression(expr)) {
+        vm.Busy = true;
+        vm.Status = $"Graphing {expr}…";
+        try {
+          var curve = await Task.Run(() => vm.ReadExpressionCurve(expr));
+          if (curve is { } c) {
+            var (scale, offset) = ReadTransform();
+            var ys = ApplyTransform(c.ys, scale, offset);
+            Plot.SetSeries($"{expr}{(rightAxis ? " (R)" : "")}{TransformSuffix(scale, offset)}",
+                c.xs, ys, rightAxis: rightAxis);
+            Plot.SetAxisLabels("Time (s)", "Value", "DataFlash");
+            vm.Status = $"Plotted {c.xs.Count} points of {expr}.";
+          } else {
+            vm.Status = $"Could not evaluate '{expr}' (single message type only).";
+          }
+        } catch (Exception ex) {
+          vm.Status = $"Expression failed: {ex.Message}";
+        } finally {
+          vm.Busy = false;
         }
-      } finally {
-        vm.Busy = false;
+        return;
       }
-      return;
+      var resolved = vm.ResolveField();
+      if (resolved is null) {
+        vm.Status = "Pick a field in the tree or type TYPE.FIELD.";
+        return;
+      }
+      PlotCurve(resolved.Value.type, resolved.Value.field, rightAxis);
+    } catch (Exception ex) {
+      vm.Status = $"Graph failed: {ex.Message}";
     }
-    var resolved = vm.ResolveField();
-    if (resolved is null) {
-      vm.Status = "Pick a field in the tree or type TYPE.FIELD.";
-      return;
-    }
-    PlotCurve(resolved.Value.type, resolved.Value.field, rightAxis);
   }
 
   private async void PlotCurve(string type, string field, bool rightAxis) {
@@ -209,37 +215,53 @@ public partial class LogBrowseView : UserControl {
     if (Vm is not { } vm || vm.SelectedPreset is not { } preset || vm.CurrentPath is null) {
       return;
     }
-    Plot.ClearAll();
-    int plotted = 0, skipped = 0;
-    foreach (var curve in preset.Curves) {
-
-      var data = await Task.Run(() => {
-        if (LogBrowseViewModel.IsExpression(curve.Expression)) {
-          return vm.ReadExpressionCurve(curve.Expression);
+    vm.Busy = true;
+    vm.Status = $"Applying preset '{preset.Name}'…";
+    try {
+      Plot.ClearAll();
+      int plotted = 0, skipped = 0;
+      foreach (var curve in preset.Curves) {
+        var data = await Task.Run(() => {
+          if (LogBrowseViewModel.IsExpression(curve.Expression)) {
+            return vm.ReadExpressionCurve(curve.Expression);
+          }
+          var parts = curve.Expression.Split('.');
+          return parts.Length == 2 ? vm.ReadCurve(parts[0], parts[1]) : null;
+        });
+        if (data is { } d) {
+          Plot.SetSeries($"{curve.Expression}{(curve.Axis == 2 ? " (R)" : "")}", d.xs, d.ys,
+              rightAxis: curve.Axis == 2, refresh: false);
+          plotted++;
+        } else {
+          skipped++;
         }
-        var parts = curve.Expression.Split('.');
-        return parts.Length == 2 ? vm.ReadCurve(parts[0], parts[1]) : null;
-      });
-      if (data is { } d) {
-        Plot.SetSeries($"{curve.Expression}{(curve.Axis == 2 ? " (R)" : "")}", d.xs, d.ys,
-            rightAxis: curve.Axis == 2);
-        plotted++;
-      } else {
-        skipped++;
       }
+      Plot.FlushRefresh();
+      vm.Status = $"Preset '{preset.Name}': {plotted} plotted, {skipped} skipped (missing/cross-type).";
+    } catch (Exception ex) {
+      vm.Status = $"Preset failed: {ex.Message}";
+    } finally {
+      vm.Busy = false;
     }
-    vm.Status = $"Preset '{preset.Name}': {plotted} plotted, {skipped} skipped (missing/cross-type).";
   }
 
-  private void OnOverlay(string type, string field, ScottPlot.Color color) {
-    if (Vm is not { } vm) {
+  private async void OnOverlay(string type, string field, ScottPlot.Color color) {
+    if (Vm is not { } vm || vm.CurrentPath is null) {
       return;
     }
-    var marks = vm.ReadOverlay(type, field);
-    foreach (var (x, label) in marks) {
-      Plot.AddVerticalLine(x, color, label);
+    vm.Busy = true;
+    try {
+      var marks = await Task.Run(() => vm.ReadOverlay(type, field));
+      foreach (var (x, label) in marks) {
+        Plot.AddVerticalLine(x, color, label, refresh: false);
+      }
+      Plot.FlushRefresh();
+      vm.Status = $"{type}: {marks.Count} markers.";
+    } catch (Exception ex) {
+      vm.Status = $"{type} overlay failed: {ex.Message}";
+    } finally {
+      vm.Busy = false;
     }
-    vm.Status = $"{type}: {marks.Count} markers.";
   }
 
   private void OnGridToggle(object? sender, RoutedEventArgs e) {
@@ -281,39 +303,49 @@ public partial class LogBrowseView : UserControl {
     if (Vm is not { SelectedType: { } type } vm || vm.CurrentPath is null) {
       return;
     }
-    var outp = await PickSaveAsync("Export Visible CSV", "csv", SuggestName(vm.CurrentPath, "csv"));
-    if (outp is null) {
-      return;
-    }
-    await RunExportAsync(vm, "CSV", () => {
-      var (columns, rows) = vm.ReadRows(type);
-      using var w = new StreamWriter(outp);
-      w.WriteLine(string.Join(",", columns));
-      foreach (var r in rows) {
-        w.WriteLine(string.Join(",", r));
+    try {
+      var outp = await PickSaveAsync("Export Visible CSV", "csv", SuggestName(vm.CurrentPath, "csv"));
+      if (outp is null) {
+        return;
       }
-    }, outp);
+      await RunExportAsync(vm, "CSV", () => {
+        var (columns, rows) = vm.ReadRows(type);
+        using var w = new StreamWriter(outp);
+        w.WriteLine(string.Join(",", columns));
+        foreach (var r in rows) {
+          w.WriteLine(string.Join(",", r));
+        }
+      }, outp);
+    } catch (Exception ex) {
+      vm.Status = $"CSV export failed: {ex.Message}";
+    }
   }
 
   private async void OnOpen(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null) {
-      return;
-    }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null) {
+        return;
+      }
 
-    var files = await top.StorageProvider.OpenFilePickerAsync(
-        new FilePickerOpenOptions {
-          Title = "Open log",
-          AllowMultiple = false,
-          FileTypeFilter = new[]
-            {
-                    new FilePickerFileType("Logs") { Patterns = new[] { "*.tlog", "*.TLOG", "*.bin", "*.BIN", "*.log", "*.LOG" } },
-            },
-        }
-    );
-    var path = files.FirstOrDefault()?.TryGetLocalPath();
-    if (path != null && DataContext is LogBrowseViewModel vm) {
-      await vm.LoadFileAsync(path);
+      var files = await top.StorageProvider.OpenFilePickerAsync(
+          new FilePickerOpenOptions {
+            Title = "Open DataFlash log",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+              {
+                      new FilePickerFileType("DataFlash Logs") { Patterns = new[] { "*.bin", "*.BIN", "*.log", "*.LOG" } },
+              },
+          }
+      );
+      var path = files.FirstOrDefault()?.TryGetLocalPath();
+      if (path != null && DataContext is LogBrowseViewModel vm) {
+        await vm.LoadFileAsync(path);
+      }
+    } catch (Exception ex) {
+      if (DataContext is LogBrowseViewModel vm) {
+        vm.Status = $"Open failed: {ex.Message}";
+      }
     }
   }
 
@@ -368,22 +400,30 @@ public partial class LogBrowseView : UserControl {
     if (DataContext is not LogBrowseViewModel vm || vm.CurrentPath is null) {
       return;
     }
-    var outp = await PickSaveAsync("Export KML", "kml", SuggestName(vm.CurrentPath, "kml"));
-    if (outp is null) {
-      return;
+    try {
+      var outp = await PickSaveAsync("Export KML", "kml", SuggestName(vm.CurrentPath, "kml"));
+      if (outp is null) {
+        return;
+      }
+      await RunExportAsync(vm, "KML", () => DataFlashLog.ExportKml(vm.CurrentPath!, outp), outp);
+    } catch (Exception ex) {
+      vm.Status = $"KML failed: {ex.Message}";
     }
-    await RunExportAsync(vm, "KML", () => DataFlashLog.ExportKml(vm.CurrentPath!, outp), outp);
   }
 
   private async void OnGpx(object? sender, RoutedEventArgs e) {
     if (DataContext is not LogBrowseViewModel vm || vm.CurrentPath is null) {
       return;
     }
-    var outp = await PickSaveAsync("Export GPX", "gpx", SuggestName(vm.CurrentPath, "gpx"));
-    if (outp is null) {
-      return;
+    try {
+      var outp = await PickSaveAsync("Export GPX", "gpx", SuggestName(vm.CurrentPath, "gpx"));
+      if (outp is null) {
+        return;
+      }
+      await RunExportAsync(vm, "GPX", () => DataFlashLog.ExportGpx(vm.CurrentPath!, outp), outp);
+    } catch (Exception ex) {
+      vm.Status = $"GPX failed: {ex.Message}";
     }
-    await RunExportAsync(vm, "GPX", () => DataFlashLog.ExportGpx(vm.CurrentPath!, outp), outp);
   }
 
   private async void OnMatlab(object? sender, RoutedEventArgs e) {
@@ -408,11 +448,15 @@ public partial class LogBrowseView : UserControl {
     if (DataContext is not LogBrowseViewModel vm || vm.CurrentPath is null) {
       return;
     }
-    var outp = await PickSaveAsync("Convert Bin to Log", "log", SuggestName(vm.CurrentPath, "log"));
-    if (outp is null) {
-      return;
+    try {
+      var outp = await PickSaveAsync("Convert Bin to Log", "log", SuggestName(vm.CurrentPath, "log"));
+      if (outp is null) {
+        return;
+      }
+      await RunExportAsync(vm, "Log", () => DataFlashLog.ConvertBinToLog(vm.CurrentPath!, outp), outp);
+    } catch (Exception ex) {
+      vm.Status = $"Log conversion failed: {ex.Message}";
     }
-    await RunExportAsync(vm, "Log", () => DataFlashLog.ConvertBinToLog(vm.CurrentPath!, outp), outp);
   }
 
   private async Task RunExportAsync(LogBrowseViewModel vm, string name, Action work, string outp) {
