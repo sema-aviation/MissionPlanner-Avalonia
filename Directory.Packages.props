@@ -21,7 +21,7 @@
     <PackageVersion Include="System.IO.Ports" Version="10.0.9" />
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageVersion Include="MetadataExtractor" Version="2.9.3" />
+    <PackageVersion Include="MetadataExtractor" Version="2.10.0" />
     <PackageVersion Include="DotNetZip.NetStandard" Version="1.12.0" />
     <PackageVersion Include="ScottPlot.Avalonia" Version="5.0.56" />
     <PackageVersion Include="MoonSharp" Version="2.0.0" />
