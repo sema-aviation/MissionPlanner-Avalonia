@@ -242,7 +242,7 @@ public static class Updater {
         "@echo off\r\n" +
         "setlocal\r\n" +
         ":wait\r\n" +
-        $"tasklist /fi \"PID eq {pid}\" /fo csv /nh | findstr /r \"^\\\"[^\\\"]*\\\",\\\"{pid}\\\"\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n" +
+        $"tasklist /fi \"PID eq {pid}\" /fo csv /nh | findstr /r \"^\\\"[^\\\"]*\\\",\\\"{pid}\\\"\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\n" +
         "xcopy /e /y /i \"%MP_STAGE%\\*\" \"%MP_INSTALL%\\\" >nul\r\n" +
         "start \"\" \"%MP_EXE%\"\r\n" +
         "del \"%~f0\"\r\n";
@@ -535,7 +535,7 @@ public sealed class UpdateEngine {
     string os = OperatingSystem.IsWindows() ? "win"
         : OperatingSystem.IsMacOS() ? "osx"
         : "linux";
-    string arch = RuntimeInformation.OSArchitecture switch {
+    string arch = RuntimeInformation.ProcessArchitecture switch {
       Architecture.Arm64 => "arm64",
       Architecture.Arm => "arm",
       Architecture.X86 => "x86",
