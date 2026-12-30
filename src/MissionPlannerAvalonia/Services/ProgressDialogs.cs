@@ -98,13 +98,20 @@ public class ProgressReporter : Window {
     }
   }
 
-  public void Set(double percent, string status) => Dispatcher.UIThread.Post(() => {
-    if (_disposed) {
-      return;
+  public void Set(double percent, string status) {
+    void Apply() {
+      if (_disposed) {
+        return;
+      }
+      _bar.Value = double.IsFinite(percent) ? Math.Clamp(percent, 0, 100) : 0;
+      _status.Text = status ?? "";
     }
-    _bar.Value = double.IsFinite(percent) ? Math.Clamp(percent, 0, 100) : 0;
-    _status.Text = status ?? "";
-  });
+    if (Dispatcher.UIThread.CheckAccess()) {
+      Apply();
+    } else {
+      Dispatcher.UIThread.Post(Apply);
+    }
+  }
 
   public void Show2() {
     var owner = Dialogs.Owner;

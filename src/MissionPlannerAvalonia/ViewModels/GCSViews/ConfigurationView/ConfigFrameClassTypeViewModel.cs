@@ -9,7 +9,7 @@ using MissionPlanner.ArduPilot;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigFrameClassTypeViewModel : ParamPageBase {
+public partial class ConfigFrameClassTypeViewModel : ParamPageBase, IBackstageLifecycle {
   private bool _suppress;
 
   public ObservableCollection<ParamOption> ClassOptions { get; } = new();
@@ -40,6 +40,10 @@ public partial class ConfigFrameClassTypeViewModel : ParamPageBase {
     Title = "Frame Class / Type";
     Activate();
   }
+
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() { }
 
   protected override void OnRefreshed() {
     Activate();
@@ -79,8 +83,10 @@ public partial class ConfigFrameClassTypeViewModel : ParamPageBase {
     }
 
     var cls = (motor_frame_class)value.Value;
-    RebuildTypes(cls, (motor_frame_type)(SelectedType?.Value ?? 0));
-    WriteParam("FRAME_CLASS", value.Value);
+    int? prevType = SelectedType?.Value;
+    RebuildTypes(cls, (motor_frame_type)(prevType ?? 0));
+    int? nextType = SelectedType?.Value;
+    _ = WriteClassAndTypeAsync(value.Value, nextType != prevType ? nextType : null);
   }
 
   partial void OnSelectedTypeChanged(ParamOption? value) {
@@ -88,7 +94,7 @@ public partial class ConfigFrameClassTypeViewModel : ParamPageBase {
       return;
     }
 
-    WriteParam("FRAME_TYPE", value.Value);
+    _ = WriteParamAsync("FRAME_TYPE", value.Value);
     UpdateImage((motor_frame_type)value.Value);
   }
 
@@ -169,14 +175,22 @@ public partial class ConfigFrameClassTypeViewModel : ParamPageBase {
     return bmp;
   }
 
-  private void WriteParam(string name, int value) {
+  private async System.Threading.Tasks.Task WriteClassAndTypeAsync(int classVal, int? typeVal) {
+    await WriteParamAsync("FRAME_CLASS", classVal);
+    if (typeVal.HasValue) {
+      await WriteParamAsync("FRAME_TYPE", typeVal.Value);
+    }
+  }
+
+  private async System.Threading.Tasks.Task WriteParamAsync(string name, int value) {
     if (comPort.BaseStream?.IsOpen != true) {
       Status = "offline";
       return;
     }
     try {
-      comPort.setParam((byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, name, value);
-      Status = name + " = " + value;
+      bool ok = await AppState.RunMavCommandAsync(() =>
+          comPort.setParam((byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, name, value));
+      Status = ok ? name + " = " + value : "Set " + name + " failed.";
     } catch {
       Status = "Set " + name + " failed.";
     }

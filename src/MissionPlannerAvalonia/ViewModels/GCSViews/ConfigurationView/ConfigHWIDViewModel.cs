@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.Input;
@@ -26,9 +28,18 @@ public partial class ConfigHWIDViewModel : ViewModelBase {
       return;
     }
 
-    var rows = param
-        .Where(a => (a.Name.Contains("_ID") || a.Name.Contains("_DEVID"))
-            && !a.Name.Contains("_IDX") && !a.Name.Contains("FRSKY"))
+    List<MAVLink.MAVLinkParam> snapshot;
+    try {
+      snapshot = param.ToList();
+    } catch {
+      return;
+    }
+
+    var rows = snapshot
+        .Where(a => a != null
+            && (a.Name.Contains("_ID") || a.Name.Contains("_DEVID"))
+            && !a.Name.Contains("_IDX") && !a.Name.Contains("FRSKY")
+            && double.IsFinite(a.Value) && a.Value >= 0 && a.Value <= uint.MaxValue)
         .OrderBy(a => a.Name)
         .Select(a => Decode(a.Name, (uint)a.Value))
         .ToList();

@@ -73,6 +73,11 @@ public partial class MAVLinkInspectorViewModel : ViewModelBase, IDisposable {
   private void Rebuild() {
     try {
       var filter = Filter?.Trim() ?? "";
+      if (!string.Equals(filter, _lastFilter, StringComparison.Ordinal)) {
+        _lastFilter = filter;
+        Tree.Clear();
+        _rootMap.Clear();
+      }
 
       foreach (var m in _mavi.GetPacketMessages()) {
         if (m.data == null) {
@@ -110,7 +115,7 @@ public partial class MAVLinkInspectorViewModel : ViewModelBase, IDisposable {
           continue;
         }
 
-        foreach (var field in minfo.type.GetFields()) {
+        foreach (var field in _fieldCache.GetOrAdd(minfo.type, t => t.GetFields())) {
           var fieldNode = GetOrAdd(msgNode.Map, msgNode.Children, field.Name,
               () => new InspectorNode { Key = field.Name });
 
@@ -147,6 +152,10 @@ public partial class MAVLinkInspectorViewModel : ViewModelBase, IDisposable {
     } catch {
     }
   }
+
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.FieldInfo[]>
+      _fieldCache = new();
+  private string _lastFilter = "";
 
   private static InspectorNode GetOrAdd(Dictionary<string, InspectorNode> map,
       ObservableCollection<InspectorNode> children, string key, Func<InspectorNode> factory) {

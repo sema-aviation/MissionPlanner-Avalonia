@@ -86,6 +86,9 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
           .Where(a => a.MavType == vehicle)
           .Where(a => a.MavFirmwareVersionType == reltype)
           .Where(a => a.Format == "apj")
+          .Where(a => a.Platform == null
+              || (!a.Platform.Contains("SimOnHardWare", StringComparison.OrdinalIgnoreCase)
+                  && !a.Platform.Contains("periph", StringComparison.OrdinalIgnoreCase)))
           .OrderBy(a => a.Platform)
           .ToList();
       });
@@ -110,6 +113,17 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
   private async Task Upload() {
     var item = SelectedFirmware;
     if (item?.Info.Url == null) {
+      return;
+    }
+    if (AppState.IsConnected) {
+      await Services.Dialogs.Alert("Install Firmware",
+          "Disconnect from the vehicle before flashing firmware.");
+      return;
+    }
+    bool confirm = await Services.Dialogs.Confirm(
+        "Install Legacy Firmware",
+        $"Flash {item.Info.Platform} ({item.Info.MavFirmwareVersionStr})? Ensure all propellers are removed.");
+    if (!confirm) {
       return;
     }
 
@@ -188,6 +202,12 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
             up.close();
             continue;
           }
+          if (up.fw_maxsize > 0 && fw.image_size > up.fw_maxsize) {
+            AppendLog($"{port}: firmware ({fw.image_size} B) exceeds board max ({up.fw_maxsize} B)");
+            SetStatus($"Firmware too large for board ({fw.image_size} > {up.fw_maxsize} bytes).");
+            up.close();
+            return;
+          }
 
           found = up;
           break;
@@ -201,6 +221,7 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
       }
 
       if (found == null) {
+        System.Threading.Thread.Sleep(50);
         continue;
       }
 
@@ -246,7 +267,12 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
         SetStatus("ERROR: " + ex.Message);
         AppendLog(ex.ToString());
       } finally {
-        found.close();
+        found.ProgressEvent -= OnUploaderProgress;
+        found.LogEvent -= OnUploaderLog;
+        try {
+          found.close();
+        } catch {
+        }
       }
 
       return;
@@ -284,14 +310,19 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
       try {
         SetStatus("Looking for heartbeat…");
         var task = Task.Run(() => {
-          _comPort.BaseStream.Open();
+          if (!_comPort.BaseStream.IsOpen) {
+            _comPort.BaseStream.Open();
+          }
           _comPort.giveComport = true;
-          if (_comPort.getHeartBeat().Length > 0) {
-            _comPort.doReboot(true, false);
-            _comPort.Close();
-          } else {
-            _comPort.BaseStream.Close();
-            throw new Exception("No heartbeat found");
+          try {
+            if (_comPort.getHeartBeat().Length > 0) {
+              _comPort.doReboot(true, false);
+            } else {
+              throw new Exception("No heartbeat found");
+            }
+          } finally {
+            _comPort.giveComport = false;
+            _ = AppState.TransportRelease.Begin(_comPort);
           }
         });
         if (task.Wait(TimeSpan.FromSeconds(5))) {
@@ -314,8 +345,13 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
 
   private void SetProgress(double value) => Dispatcher.UIThread.Post(() => Progress = value);
 
+  private const int _maxLogChars = 48_000;
+
   private void AppendLog(string line) =>
-    Dispatcher.UIThread.Post(() => Log = (Log + line + Environment.NewLine));
+    Dispatcher.UIThread.Post(() => {
+      var next = Log + line + Environment.NewLine;
+      Log = next.Length > _maxLogChars ? next[^_maxLogChars..] : next;
+    });
 }
 
 public class FirmwareItem {

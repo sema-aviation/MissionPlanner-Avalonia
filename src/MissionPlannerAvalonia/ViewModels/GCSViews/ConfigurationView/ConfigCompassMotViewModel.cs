@@ -82,10 +82,9 @@ public partial class ConfigCompassMotViewModel : ViewModelBase, IBackstageLifecy
 
     _plot?.ClearAll();
     _plot?.SetAxisLabels("Throttle %", "Interference % / Amps", "Compass Motor Calibration");
-    _comPort.MAV.cs.messages.Clear();
 
     try {
-      var ok = await Task.Run(() => _comPort.doCommand(
+      var ok = await AppState.RunMavCommandAsync(() => _comPort.doCommand(
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,

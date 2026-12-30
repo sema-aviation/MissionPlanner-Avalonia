@@ -34,7 +34,13 @@
         </DataTemplate>
       </ItemsControl.ItemTemplate>
     </ItemsControl>
-    <Border Grid.Row="3" Background="Black" BorderBrush="{DynamicResource MpBg}" BorderThickness="1">
+    <Border
+      Grid.Row="3"
+      Background="Black"
+      BorderBrush="{DynamicResource MpBg}"
+      BorderThickness="1"
+      IsVisible="{Binding Log, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+    >
       <ScrollViewer>
         <TextBlock
           Text="{Binding Log}"

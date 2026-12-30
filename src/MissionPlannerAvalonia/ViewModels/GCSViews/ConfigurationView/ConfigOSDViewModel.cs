@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -44,11 +45,20 @@ public partial class ConfigOSDViewModel : ParamPageBase {
 
   partial void OnSelectedScreenChanged(int value) => LoadItems();
 
+  private string[] SnapshotParamKeys() {
+    try {
+      return comPort.MAV.param.Keys.ToArray();
+    } catch {
+      return Array.Empty<string>();
+    }
+  }
+
   private void BuildScreens() {
     var screens = new SortedSet<int>();
-    foreach (var key in comPort.MAV.param.Keys) {
+    foreach (var key in SnapshotParamKeys()) {
       var m = _enRegex.Match(key);
-      if (m.Success && int.TryParse(m.Groups[1].Value, out var n)) {
+      if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer,
+          CultureInfo.InvariantCulture, out var n)) {
         screens.Add(n);
       }
     }
@@ -77,11 +87,12 @@ public partial class ConfigOSDViewModel : ParamPageBase {
       return;
     }
 
-    var prefix = $"OSD{SelectedScreen}_";
+    var screenStr = SelectedScreen.ToString(CultureInfo.InvariantCulture);
+    var prefix = $"OSD{screenStr}_";
     var items = new List<OsdItemVm>();
-    foreach (var key in comPort.MAV.param.Keys) {
+    foreach (var key in SnapshotParamKeys()) {
       var m = _enRegex.Match(key);
-      if (!m.Success || m.Groups[1].Value != SelectedScreen.ToString()) {
+      if (!m.Success || m.Groups[1].Value != screenStr) {
         continue;
       }
 
@@ -107,22 +118,39 @@ public partial class ConfigOSDViewModel : ParamPageBase {
   }
 
   [RelayCommand]
-  private void EnableAll() => SetAllEnabled(true);
+  [Obsolete]
+  private Task EnableAll() => SetAllEnabledAsync(true);
 
   [RelayCommand]
-  private void DisableAll() => SetAllEnabled(false);
+  [Obsolete]
+  private Task DisableAll() => SetAllEnabledAsync(false);
 
-  private void SetAllEnabled(bool on) {
-    foreach (var it in Items) {
-      it.Enabled = on;
+  [Obsolete]
+  private async Task SetAllEnabledAsync(bool on) {
+    var snapshot = Items.ToList();
+    int failed = 0;
+    Status = on ? "Enabling all OSD items…" : "Disabling all OSD items…";
+    foreach (var it in snapshot) {
+      if (it.Enabled == on) {
+        continue;
+      }
+      it.SetEnabledSilent(on);
+      bool ok = await it.PushAsync(it.EnName, on ? 1 : 0);
+      if (!ok) {
+        failed++;
+      }
     }
+    Status = failed == 0
+        ? (on ? "Enabled all OSD items." : "Disabled all OSD items.")
+        : $"Updated OSD items ({failed} failed).";
   }
 }
 
 public partial class OsdItemVm : ObservableObject {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly ConfigOSDViewModel _owner;
-  private readonly bool _suppress;
+  private bool _suppress;
+  private bool _dragging;
 
   public string Name { get; }
   public string EnName { get; }
@@ -151,10 +179,18 @@ public partial class OsdItemVm : ObservableObject {
 
     _suppress = true;
     Enabled = Read(enName) != 0;
-    X = (int)Math.Round(Read(xName));
-    Y = (int)Math.Round(Read(yName));
+    X = Math.Clamp((int)Math.Round(Read(xName)), 0, _owner.Columns - 1);
+    Y = Math.Clamp((int)Math.Round(Read(yName)), 0, _owner.Rows - 1);
     _suppress = false;
   }
+
+  internal void SetEnabledSilent(bool on) {
+    _suppress = true;
+    Enabled = on;
+    _suppress = false;
+  }
+
+  public void BeginDrag() => _dragging = true;
 
   public void SetCell(int col, int row) {
     X = Math.Clamp(col, 0, _owner.Columns - 1);
@@ -162,30 +198,51 @@ public partial class OsdItemVm : ObservableObject {
   }
 
   [Obsolete]
+  public async Task CommitDragAsync() {
+    if (!_dragging) {
+      return;
+    }
+    _dragging = false;
+    await PushAsync(XName, X);
+    await PushAsync(YName, Y);
+  }
+
+  [Obsolete]
   partial void OnEnabledChanged(bool value) {
     OnPropertyChanged(nameof(Opacity));
-    Push(EnName, value ? 1 : 0);
+    if (!_suppress) {
+      _ = PushAsync(EnName, value ? 1 : 0);
+    }
   }
 
   [Obsolete]
   partial void OnXChanged(int value) {
     OnPropertyChanged(nameof(CanvasLeft));
-    Push(XName, value);
+    if (!_suppress && !_dragging) {
+      _ = PushAsync(XName, value);
+    }
   }
 
   [Obsolete]
   partial void OnYChanged(int value) {
     OnPropertyChanged(nameof(CanvasTop));
-    Push(YName, value);
+    if (!_suppress && !_dragging) {
+      _ = PushAsync(YName, value);
+    }
   }
 
-  private double Read(string name) =>
-      _comPort.MAV.param.ContainsKey(name) ? _comPort.MAV.param[name].Value : 0;
+  private double Read(string name) {
+    if (!_comPort.MAV.param.ContainsKey(name)) {
+      return 0;
+    }
+    double v = _comPort.MAV.param[name].Value;
+    return double.IsFinite(v) ? v : 0;
+  }
 
   [Obsolete]
-  private async void Push(string name, double v) {
-    if (_suppress) {
-      return;
+  internal async Task<bool> PushAsync(string name, double v) {
+    if (_suppress || !double.IsFinite(v)) {
+      return true;
     }
 
     if (_comPort.BaseStream?.IsOpen != true) {
@@ -193,14 +250,16 @@ public partial class OsdItemVm : ObservableObject {
         _comPort.MAV.param[name].Value = v;
       }
       _owner.ReportWrite(name + " (offline)", true);
-      return;
+      return true;
     }
 
     try {
-      bool ok = await Task.Run(() => _comPort.setParam(name, v, true));
+      bool ok = await AppState.RunMavCommandAsync(() => _comPort.setParam(name, v, true));
       _owner.ReportWrite(name, ok);
+      return ok;
     } catch (Exception ex) {
       _owner.Status = ex.Message;
+      return false;
     }
   }
 }

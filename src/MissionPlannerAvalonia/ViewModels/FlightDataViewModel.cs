@@ -24,8 +24,30 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   private bool _suppressMountNudge;
   private long _lastStatusRefreshTick;
 
-  public bool IsActive { get; set; } = true;
+  private bool _isActive = true;
+  public bool IsActive {
+    get => _isActive;
+    set {
+      if (_isActive == value) {
+        return;
+      }
+      _isActive = value;
+      if (_disposed) {
+        return;
+      }
+      if (value) {
+        if (!_timer.IsEnabled) {
+          _timer.Start();
+        }
+      } else if (_timer.IsEnabled) {
+        _timer.Stop();
+      }
+    }
+  }
   public bool IsStatusTabActive { get; set; }
+  public string ActiveSubTab { get; set; } = "Quick";
+
+  public event Action<double, double>? GuidedTargetUpdated;
 
   [ObservableProperty]
   private double _roll;
@@ -88,11 +110,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   private string _statusText = "";
 
   private int _lastMsgCount = -1;
+  private string _vehicleMessagesText = "";
+  private readonly System.Collections.Generic.List<string> _gcsLogLines = new();
+  private string _gcsHudAlert = "";
+  private long _gcsHudAlertUntilTick;
 
   public ObservableCollection<ServoOut> Servos { get; } = new();
-
-  public LogBrowseViewModel TelemetryLogs { get; } = new();
-  public LogBrowseViewModel DataFlashLogs { get; } = new();
 
   [ObservableProperty]
   private bool _prearmOk;
@@ -102,6 +125,24 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
 
   [ObservableProperty]
   private double _ekfStatus;
+
+  [ObservableProperty]
+  private double _vibeMax;
+
+  [ObservableProperty]
+  private long _vibeClipTotal;
+
+  [ObservableProperty]
+  private string _hudMessage = "";
+
+  [ObservableProperty]
+  private string _altUnit = MissionPlanner.CurrentState.AltUnit ?? "m";
+
+  [ObservableProperty]
+  private string _speedUnit = MissionPlanner.CurrentState.SpeedUnit ?? "m/s";
+
+  [ObservableProperty]
+  private string _distanceUnit = MissionPlanner.CurrentState.DistanceUnit ?? "m";
 
   [ObservableProperty]
   private bool _linkLost;
@@ -208,6 +249,19 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
           _timer.Interval = TimeSpan.FromMilliseconds(ReadPumpIntervalMs());
         }
       });
+    } else if (key is "distunits" or "altunits" or "speedunits") {
+      Dispatcher.UIThread.Post(() => {
+        if (_disposed) {
+          return;
+        }
+        AltUnit = MissionPlanner.CurrentState.AltUnit ?? "m";
+        SpeedUnit = MissionPlanner.CurrentState.SpeedUnit ?? "m/s";
+        DistanceUnit = MissionPlanner.CurrentState.DistanceUnit ?? "m";
+        var cs = _comPort.MAV?.cs;
+        foreach (var item in QuickItems) {
+          item.Desc = DescFor(cs, item.Field);
+        }
+      });
     }
   }
 
@@ -305,7 +359,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
 
       PrearmOk = cs.prearmstatus;
       PrearmText = PrearmOk ? "Ready to Arm" : "Not Ready to Arm";
-      EkfStatus = cs.ekfstatus;
+      EkfStatus = double.IsFinite(cs.ekfstatus) ? cs.ekfstatus : 0;
+      double vx = double.IsFinite(cs.vibex) ? cs.vibex : 0;
+      double vy = double.IsFinite(cs.vibey) ? cs.vibey : 0;
+      double vz = double.IsFinite(cs.vibez) ? cs.vibez : 0;
+      VibeMax = Math.Max(vx, Math.Max(vy, vz));
+      VibeClipTotal = cs.vibeclip0 + cs.vibeclip1 + cs.vibeclip2;
       BatCurrent = cs.current;
       NavBearing = cs.nav_bearing;
 
@@ -316,8 +375,10 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       XTrackError = cs.xtrack_error;
       TurnRate = cs.turnrate;
       BatteryVoltage2 = cs.battery_voltage2;
-      double estBatt2 = Services.BatteryEstimator.EstimatePercent(
-          cs.battery_voltage2, cs.battery_remaining2);
+      double estBatt2 = cs.battery_remaining2 is > 0 and <= 100
+          ? cs.battery_remaining2
+          : (cs.battery_remaining2 == 0 ? 0 : Services.BatteryEstimator.EstimatePercent(
+              cs.battery_voltage2, cs.battery_remaining2));
       BatteryRemaining2 = double.IsFinite(estBatt2) ? (int)Math.Round(estBatt2) : 0;
       BatCurrent2 = cs.current2;
       ThrottlePercent = cs.ch3percent;
@@ -332,7 +393,17 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       TargetAlt = cs.targetalt;
       TargetSpeed = cs.targetairspeed;
 
-      UpdateQuickItems(cs);
+      int wpCount = _comPort.MAV?.wps?.Count ?? 0;
+      if (wpCount > WpNumbers.Count - 1) {
+        int limit = Math.Min(wpCount + 10, 500);
+        for (int i = WpNumbers.Count; i <= limit; i++) {
+          WpNumbers.Add(i);
+        }
+      }
+
+      if (string.Equals(ActiveSubTab, "Quick", StringComparison.OrdinalIgnoreCase)) {
+        UpdateQuickItems(cs);
+      }
       SampleTuning(cs);
       CheckSpeechAnnouncements(cs);
 
@@ -340,10 +411,29 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
         try {
           var snapshot = cs.messages.ToArray();
           _lastMsgCount = snapshot.Length;
-          StatusText = string.Join("\n",
+          _vehicleMessagesText = string.Join("\n",
               snapshot.TakeLast(200).Select(m => $"{m.time:HH:mm:ss}  {m.message?.TrimEnd()}"));
+          RebuildStatusText();
         } catch {
         }
+      }
+
+      long tickNow = Environment.TickCount64;
+      if (!string.IsNullOrEmpty(_gcsHudAlert) && tickNow < _gcsHudAlertUntilTick) {
+        HudMessage = _gcsHudAlert;
+      } else {
+        string vehicleMsg = "";
+        try {
+          if (cs.messages != null && cs.messages.Count > 0) {
+            var latest = cs.messages[^1];
+            if (!string.IsNullOrWhiteSpace(latest.message)
+                && (DateTime.Now - latest.time).TotalSeconds <= 15) {
+              vehicleMsg = latest.message.Trim();
+            }
+          }
+        } catch {
+        }
+        HudMessage = vehicleMsg;
       }
 
       if (_hudUserFields.Count > 0) {
@@ -366,24 +456,31 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       }
 
       if (IsStatusTabActive) {
-        long now = Environment.TickCount64;
-        if (now - _lastStatusRefreshTick >= 400) {
-          _lastStatusRefreshTick = now;
+        if (tickNow - _lastStatusRefreshTick >= 400) {
+          _lastStatusRefreshTick = tickNow;
           RefreshStatus(cs);
         }
       }
-      RefreshPreflight(cs);
+      if (string.Equals(ActiveSubTab, "PreFlight", StringComparison.OrdinalIgnoreCase)) {
+        RefreshPreflight(cs);
+      }
     } catch {
     }
   }
 
   private double _peakBattVoltage;
 
-  private static double EstimateBatteryPercent(double voltage, double current, double usedMah,
+  internal static double EstimateBatteryPercent(double voltage, double current, double usedMah,
       double capacityMah, ref double peakVoltage, double firmwarePercent) {
+    // Trust autopilot's own SYS_STATUS.battery_remaining whenever valid (0..100).
+    // Never override a valid firmware percentage with a voltage/cell-count guess.
+    if (double.IsFinite(firmwarePercent) && firmwarePercent > 0 && firmwarePercent <= 100) {
+      return firmwarePercent;
+    }
+
     if (voltage < 1.0) {
       peakVoltage = 0;
-      return firmwarePercent;
+      return double.IsFinite(firmwarePercent) && firmwarePercent >= 0 ? firmwarePercent : 0;
     }
 
     if (voltage > peakVoltage) {
@@ -395,6 +492,11 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       if (byCapacity.HasValue) {
         return byCapacity.Value;
       }
+    }
+
+    // If firmware explicitly reported 0%, do not fabricate a higher percentage from voltage.
+    if (double.IsFinite(firmwarePercent) && firmwarePercent == 0) {
+      return 0;
     }
 
     int cells = Services.BatteryEstimator.InferCells(peakVoltage);
@@ -601,12 +703,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       PreflightChecks.Add(new CheckItem("Servo linkages are secure?", manual: true));
       PreflightChecks.Add(new CheckItem("Camera is on and ready to fly?", manual: true));
     }
-    PreflightChecks[0].Set($"{cs.satcount} >= 3", cs.satcount >= 3);
-    PreflightChecks[1].Set($"{cs.satcount} Sats", cs.satcount >= 3);
+    float altMult = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1f;
+    double altMeters = double.IsFinite(cs.alt) ? cs.alt / altMult : 0;
+    PreflightChecks[0].Set($"Fix {(int)cs.gpsstatus} ({cs.satcount} sats)", cs.gpsstatus >= 3);
+    PreflightChecks[1].Set($"{cs.satcount} Sats", cs.satcount >= 6);
     PreflightChecks[2].Set($"{cs.linkqualitygcs}%", cs.linkqualitygcs > 0);
     PreflightChecks[3].Set($"{cs.battery_voltage:0.0} V", cs.battery_voltage > 1);
     PreflightChecks[4].Set(cs.mode ?? "Unknown", !string.IsNullOrEmpty(cs.mode));
-    PreflightChecks[5].Set($"{cs.alt:0.0} m", cs.alt < 5);
+    PreflightChecks[5].Set($"{cs.alt:0.0} {AltUnit}", altMeters < 5);
   }
 
   [RelayCommand]
@@ -687,7 +791,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       chan.Toggled = !chan.Toggled;
     }
     try {
-      await Task.Run(() =>
+      await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_SET_SERVO,
               ch, pwm, 0, 0, 0, 0, 0));
       Log($"Servo {ch} -> {pwm}");
@@ -1111,18 +1215,20 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
 
   [RelayCommand]
   [Obsolete]
-  private async Task DownloadDataflashLog() {
+  private void DownloadDataflashLog() {
     if (!Connected) {
       LogStatus = "Not connected.";
       return;
     }
-    LogStatus = "Requesting on-board log list…";
-    try {
-      var list = await _comPort.GetLogEntry();
-      LogStatus = $"{list.Count} logs on the vehicle. Use the list to download.";
-    } catch (Exception ex) {
-      LogStatus = "Log list failed: " + ex.Message;
+    var owner = (Avalonia.Application.Current?.ApplicationLifetime
+                 as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+    var win = new Views.LogDownloadWindow();
+    if (owner != null) {
+      win.Show(owner);
+    } else {
+      win.Show();
     }
+    LogStatus = "Opened DataFlash Log Download window.";
   }
 
   private bool Connected => _comPort.BaseStream?.IsOpen == true;
@@ -1137,7 +1243,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     bool target = !Armed;
     if (!target) {
       var cs = _comPort.MAV?.cs;
-      bool airborne = cs != null && (cs.alt > 2.0 || cs.groundspeed > 2.0 || cs.airspeed > 4.0);
+      float altM = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1f;
+      float spdM = CurrentState.multiplierspeed > 0 ? CurrentState.multiplierspeed : 1f;
+      bool airborne = cs != null
+          && ((double.IsFinite(cs.alt) && cs.alt / altM > 2.0)
+              || (double.IsFinite(cs.groundspeed) && cs.groundspeed / spdM > 2.0)
+              || (double.IsFinite(cs.airspeed) && cs.airspeed / spdM > 4.0));
       bool confirm = await Services.Dialogs.Confirm(
           airborne ? "Confirm In-Flight Disarm" : "Confirm Disarm",
           airborne
@@ -1172,7 +1283,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       }
     }
     try {
-      await Task.Run(() => _comPort.setMode(m));
+      await AppState.RunMavCommandAsync(() => _comPort.setMode(m));
       Log($"Set mode {m}");
     } catch (Exception ex) {
       Log($"Set mode {m} failed: {ex.Message}");
@@ -1272,11 +1383,14 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     int newalt = (int)ChangeAltValue;
     try {
-      await Task.Run(() =>
+      float mult = MissionPlanner.CurrentState.multiplieralt > 0
+          ? MissionPlanner.CurrentState.multiplieralt
+          : 1f;
+      await AppState.RunMavCommandAsync(() =>
           _comPort.setNewWPAlt(new MissionPlanner.Utilities.Locationwp {
-            alt = newalt / MissionPlanner.CurrentState.multiplieralt,
+            alt = newalt / mult,
           }));
-      Log($"Change alt {newalt}");
+      Log($"Change alt {newalt} {AltUnit}");
     } catch (Exception ex) {
       Log($"Change alt failed: {ex.Message}");
     }
@@ -1291,10 +1405,13 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     int newrad = (int)LoiterRadValue;
     try {
-      await Task.Run(() =>
+      float mult = MissionPlanner.CurrentState.multiplierdist > 0
+          ? MissionPlanner.CurrentState.multiplierdist
+          : 1f;
+      await AppState.RunMavCommandAsync(() =>
           _comPort.setParam(new[] { "LOITER_RAD", "WP_LOITER_RAD" },
-              newrad / MissionPlanner.CurrentState.multiplierdist));
-      Log($"Set loiter rad {newrad}");
+              newrad / mult));
+      Log($"Set loiter rad {newrad} {DistanceUnit}");
     } catch (Exception ex) {
       Log($"Set loiter rad failed: {ex.Message}");
     }
@@ -1315,7 +1432,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     int mode = MountModes.IndexOf(SelectedMountMode);
     try {
-      await Task.Run(() =>
+      await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_MOUNT_CONFIGURE,
               mode, 0, 0, 0, 0, 0, 0));
       Log($"Set mount mode {SelectedMountMode}");
@@ -1332,7 +1449,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
       return;
     }
     try {
-      await Task.Run(() => {
+      await AppState.RunMavCommandAsync(() => {
         _comPort.setWPCurrent(_comPort.MAV.sysid, _comPort.MAV.compid, 0);
         _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.MISSION_START,
             0, 0, 0, 0, 0, 0, 0);
@@ -1347,7 +1464,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [Obsolete]
   private async Task ResumeMission() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     if (!await Services.Dialogs.MessageShowAgain("Resume Mission",
@@ -1358,59 +1475,79 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     var cs = _comPort.MAV.cs;
     int last = cs.lastautowp == -1 ? 1 : cs.lastautowp;
     var s = await Services.Dialogs.InputBox("Resume at", "Resume mission at waypoint #", last.ToString());
-    if (!int.TryParse(s, out int lastwpno)) {
+    if (!int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lastwpno)
+        || lastwpno < 1) {
       return;
     }
     Log("Resuming mission…");
-    await Task.Run(() => {
-      var lastwpdata = _comPort.getWP((ushort)lastwpno);
-      var cmds = new System.Collections.Generic.List<MissionPlanner.Utilities.Locationwp>();
-      var wpcount = _comPort.getWPCount();
-      for (ushort a = 0; a < wpcount; a++) {
-        var wp = _comPort.getWP(a);
-        if (a < lastwpno && a != 0) {
-          if (wp.id != (ushort)MAVLink.MAV_CMD.TAKEOFF && wp.id < (ushort)MAVLink.MAV_CMD.LAST) {
-            continue;
+    try {
+      float altMult = CurrentState.multiplieralt > 0 ? CurrentState.multiplieralt : 1f;
+      await AppState.RunMavCommandAsync(() => {
+        var lastwpdata = _comPort.getWP((ushort)lastwpno);
+        var cmds = new System.Collections.Generic.List<MissionPlanner.Utilities.Locationwp>();
+        var wpcount = _comPort.getWPCount();
+        for (ushort a = 0; a < wpcount; a++) {
+          var wp = _comPort.getWP(a);
+          if (a < lastwpno && a != 0) {
+            if (wp.id != (ushort)MAVLink.MAV_CMD.TAKEOFF && wp.id < (ushort)MAVLink.MAV_CMD.LAST) {
+              continue;
+            }
+            if (wp.id > (ushort)MAVLink.MAV_CMD.DO_LAST) {
+              continue;
+            }
           }
-          if (wp.id > (ushort)MAVLink.MAV_CMD.DO_LAST) {
-            continue;
+          cmds.Add(wp);
+        }
+        ushort wpno = 0;
+        _comPort.setWPTotal((ushort)cmds.Count);
+        foreach (var loc in cmds) {
+          if (_comPort.setWP(loc, wpno, (MAVLink.MAV_FRAME)loc.frame)
+              != MAVLink.MAV_MISSION_RESULT.MAV_MISSION_ACCEPTED) {
+            return;
           }
+          wpno++;
         }
-        cmds.Add(wp);
-      }
-      ushort wpno = 0;
-      _comPort.setWPTotal((ushort)cmds.Count);
-      foreach (var loc in cmds) {
-        if (_comPort.setWP(loc, wpno, (MAVLink.MAV_FRAME)loc.frame)
-            != MAVLink.MAV_MISSION_RESULT.MAV_MISSION_ACCEPTED) {
-          return;
-        }
-        wpno++;
-      }
-      _comPort.setWPACK();
-      _comPort.setWPCurrent(_comPort.MAV.sysid, _comPort.MAV.compid, 1);
+        _comPort.setWPACK();
+        _comPort.setWPCurrent(_comPort.MAV.sysid, _comPort.MAV.compid, 1);
 
-      if (cs.firmware == MissionPlanner.ArduPilot.Firmwares.ArduCopter2) {
-        if (!SpinUntil(() => {
-          _comPort.setMode("GUIDED");
-          return string.Equals(cs.mode, "Guided", StringComparison.OrdinalIgnoreCase);
-        })) {
-          return;
+        if (cs.firmware == MissionPlanner.ArduPilot.Firmwares.ArduCopter2) {
+          if (!SpinUntil(() => {
+            if (!Connected) {
+              return true;
+            }
+            _comPort.setMode("GUIDED");
+            return string.Equals(cs.mode, "Guided", StringComparison.OrdinalIgnoreCase);
+          })) {
+            return;
+          }
+          if (!Connected || !SpinUntil(() => {
+            if (!Connected) {
+              return true;
+            }
+            _comPort.doARM(true);
+            return cs.armed;
+          })) {
+            return;
+          }
+          if (!Connected || !SpinUntil(() => {
+            if (!Connected) {
+              return true;
+            }
+            _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.TAKEOFF,
+                0, 0, 0, 0, 0, 0, lastwpdata.alt);
+            return double.IsFinite(cs.alt) && (cs.alt / altMult) >= lastwpdata.alt - 2;
+          })) {
+            return;
+          }
         }
-        if (!SpinUntil(() => { _comPort.doARM(true); return cs.armed; })) {
-          return;
+        if (Connected) {
+          _comPort.setMode("AUTO");
         }
-        if (!SpinUntil(() => {
-          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.TAKEOFF,
-              0, 0, 0, 0, 0, 0, lastwpdata.alt);
-          return cs.alt >= lastwpdata.alt - 2;
-        })) {
-          return;
-        }
-      }
-      _comPort.setMode("AUTO");
-    });
-    Log("Resume mission");
+      });
+      Log("Resume mission complete");
+    } catch (Exception ex) {
+      Log($"Resume mission failed: {ex.Message}");
+    }
   }
 
   private static bool SpinUntil(Func<bool> tryStep) {
@@ -1559,6 +1696,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     };
     try {
       await AppState.RunMavCommandAsync(() => _comPort.setGuidedModeWP(wp));
+      GuidedTargetUpdated?.Invoke(lat, lng);
       Log($"Fly to {lat:0.000000},{lng:0.000000} @ {alt} {MissionPlanner.CurrentState.AltUnit} ({frame})");
     } catch (Exception ex) {
       Log($"Fly to failed: {ex.Message}");
@@ -1661,7 +1799,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
         altitude = (int)(alt * 1000),
         target_system = Sysid,
       };
-      await Task.Run(() => _comPort.sendPacket(go, Sysid, Compid));
+      await AppState.RunMavCommandAsync(() => _comPort.sendPacket(go, Sysid, Compid));
       Log($"EKF origin set -> {lat:0.000000},{lng:0.000000}");
     } catch (Exception ex) {
       Log($"Set EKF origin failed: {ex.Message}");
@@ -1763,7 +1901,10 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
         _comPort.doCommand(s, c, MAVLink.MAV_CMD.BATTERY_RESET, 255, 100, 0, 0, 0, 0, 0);
         break;
       case "Toggle_Safety_Switch":
-        _comPort.doCommand(s, c, MAVLink.MAV_CMD.DO_SET_SAFETY_SWITCH_STATE, 0, 0, 0, 0, 0, 0, 0);
+        _comPort.setMode(s, c, new MAVLink.mavlink_set_mode_t {
+          base_mode = (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED,
+          custom_mode = _comPort.MAV.cs.safetyactive ? 1u : 0u,
+        }, 0);
         break;
       case "Do_Parachute":
         _comPort.doCommand(s, c, MAVLink.MAV_CMD.DO_PARACHUTE, 2, 0, 0, 0, 0, 0, 0);
@@ -1783,7 +1924,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [RelayCommand]
   private async Task SetWp() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     ushort idx = (ushort)SetWpIndex;
@@ -1798,7 +1939,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [RelayCommand]
   private void SetHome() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     var cs = _comPort.MAV.cs;
@@ -1810,7 +1951,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [Obsolete]
   private async Task AbortLand() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     try {
@@ -1835,7 +1976,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [Obsolete]
   private async Task SetServo() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     int n = ServoNumber;
@@ -1868,7 +2009,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     };
     _relayState[idx] = on;
     try {
-      await Task.Run(() =>
+      await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_SET_RELAY,
               idx, on ? 1 : 0, 0, 0, 0, 0, 0));
       Log($"Relay {idx} {(on ? "ON" : "OFF")}");
@@ -1887,37 +2028,69 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [Obsolete]
   private async Task PointGimbal() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
     double pitch = GimbalPitch;
     double yaw = GimbalYaw;
-    await Task.Run(() =>
-        _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_MOUNT_CONTROL,
-            (float)pitch, 0, (float)yaw, 0, 0, 0, 2));
-    Log($"Gimbal pitch {pitch} yaw {yaw}");
+    try {
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_MOUNT_CONTROL,
+              (float)pitch, 0, (float)yaw, 0, 0, 0, 2));
+      Log($"Gimbal pitch {pitch} yaw {yaw}");
+    } catch (Exception ex) {
+      Log($"Gimbal control failed: {ex.Message}");
+    }
   }
 
   [RelayCommand]
   [Obsolete]
   private async Task TriggerCamera() {
     if (!Connected) {
-      Messages += "Not connected.\n";
+      Log("Not connected.");
       return;
     }
-    await Task.Run(() =>
-        _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_DIGICAM_CONTROL,
-            0, 0, 0, 0, 1, 0, 0));
-    Log("Camera trigger sent");
+    try {
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.DO_DIGICAM_CONTROL,
+              0, 0, 0, 0, 1, 0, 0));
+      Log("Camera trigger sent");
+    } catch (Exception ex) {
+      Log($"Camera trigger failed: {ex.Message}");
+    }
   }
 
   private void Log(string m) {
+    string entry = $"{DateTime.Now:HH:mm:ss}  [GCS] {m}";
+    _gcsLogLines.Add(entry);
+    if (_gcsLogLines.Count > 100) {
+      _gcsLogLines.RemoveRange(0, _gcsLogLines.Count - 100);
+    }
     string next = Messages + m + "\n";
     const int maxLen = 32 * 1024;
     if (next.Length > maxLen) {
       next = next.Substring(next.Length - maxLen);
     }
     Messages = next;
+    if (m.Contains("failed", StringComparison.OrdinalIgnoreCase)
+        || m.Contains("rejected", StringComparison.OrdinalIgnoreCase)
+        || m.Contains("Not connected", StringComparison.OrdinalIgnoreCase)) {
+      _gcsHudAlert = m;
+      _gcsHudAlertUntilTick = Environment.TickCount64 + 5000;
+      HudMessage = m;
+    }
+    RebuildStatusText();
+  }
+
+  private void RebuildStatusText() {
+    if (_gcsLogLines.Count == 0) {
+      StatusText = _vehicleMessagesText;
+      return;
+    }
+    string gcsText = string.Join("\n", _gcsLogLines);
+    StatusText = string.IsNullOrEmpty(_vehicleMessagesText)
+        ? gcsText
+        : _vehicleMessagesText + "\n" + gcsText;
   }
 
   [ObservableProperty]
@@ -2240,7 +2413,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     TransponderStatus = "Connecting…";
     try {
-      await Task.Run(() =>
+      await AppState.RunMavCommandAsync(() =>
           _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
               (float)MAVLink.MAVLINK_MSG_ID.UAVIONIX_ADSB_OUT_STATUS, 1000000.0f, 0, 0, 0, 0, 0));
       TransponderStatus = "Requested transponder status stream";

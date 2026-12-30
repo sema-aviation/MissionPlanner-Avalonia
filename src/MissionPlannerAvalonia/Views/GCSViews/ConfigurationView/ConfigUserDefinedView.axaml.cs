@@ -11,18 +11,21 @@ public partial class ConfigUserDefinedView : UserControl {
   public ConfigUserDefinedView() => AvaloniaXamlLoader.Load(this);
 
   private async void OnModifyClick(object? sender, RoutedEventArgs e) {
-    if (DataContext is not ConfigUserDefinedViewModel vm) {
-      return;
-    }
+    try {
+      if (DataContext is not ConfigUserDefinedViewModel vm) {
+        return;
+      }
 
-    var owner = TopLevel.GetTopLevel(this) as Window;
-    if (owner == null) {
-      return;
-    }
+      var owner = TopLevel.GetTopLevel(this) as Window;
+      if (owner == null) {
+        return;
+      }
 
-    var result = await ShowModifyDialog(owner, vm.OptionsText);
-    if (result != null) {
-      vm.ApplyOptions(result);
+      var result = await ShowModifyDialog(owner, vm.OptionsText);
+      if (result != null) {
+        vm.ApplyOptions(result);
+      }
+    } catch {
     }
   }
 

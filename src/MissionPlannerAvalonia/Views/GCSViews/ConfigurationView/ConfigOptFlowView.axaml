@@ -48,7 +48,7 @@
         <Grid ColumnDefinitions="220,200,Auto,*" RowDefinitions="Auto,Auto,Auto" Margin="0,2,0,0">
           <TextBlock Grid.Row="0" Grid.Column="0" Classes="fieldlbl" Text="Position X" VerticalAlignment="Center" Margin="0,0,8,4" />
           <NumericUpDown Grid.Row="0" Grid.Column="1" MinWidth="180" Value="{Binding PosX.Value}" Minimum="-5" Maximum="5" Increment="0.01" FormatString="0.######" />
-          <TextBlock Grid.Row="0" Grid.Column="2" Classes="fieldlbl" Text="metres foward" VerticalAlignment="Center" Margin="8,0" />
+          <TextBlock Grid.Row="0" Grid.Column="2" Classes="fieldlbl" Text="metres forward" VerticalAlignment="Center" Margin="8,0" />
           <TextBlock Grid.Row="0" Grid.Column="3" Text="{Binding PosX.Status}" Foreground="{DynamicResource MpAccentBrush}" VerticalAlignment="Center" Margin="8,0" />
 
           <TextBlock Grid.Row="1" Grid.Column="0" Classes="fieldlbl" Text="Position Y" VerticalAlignment="Center" Margin="0,0,8,4" />

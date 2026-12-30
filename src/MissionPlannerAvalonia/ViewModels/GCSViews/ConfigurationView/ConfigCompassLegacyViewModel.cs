@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -10,12 +13,15 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
+public partial class ConfigCompassLegacyViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private const int _thresholdOfsRed = 600;
   private const int _thresholdOfsYellow = 400;
 
   private int _sub1 = -1;
   private int _sub2 = -1;
+  private bool _rebootPrompted;
+  private readonly HashSet<byte> _seenCompasses = new();
+  private readonly Dictionary<byte, MAVLink.mavlink_mag_cal_report_t> _calReports = new();
 
   public ConfigCompassLegacyViewModel() {
     Title = "Compass";
@@ -41,6 +47,13 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     LoadOffsets();
     LoadDeclination();
   }
+
+  public void OnActivated() {
+    ReloadFields();
+    LoadDeclination();
+  }
+
+  public void OnDeactivated() => StopCal();
 
   public ParamField FieldUse1 => Fields[0];
   public ParamField FieldExternal1 => Fields[1];
@@ -223,9 +236,13 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      bool started = await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_START_MAG_CAL, 0, 1, 1, 0, 0, 0, 0));
+      if (!started) {
+        await Dialogs.Alert("Error", "Autopilot rejected MAG CAL command.");
+        return;
+      }
     } catch (Exception ex) {
       await Dialogs.Alert(
           "Error", "Failed to start MAG CAL, check the autopilot is still responding.\n" + ex);
@@ -236,6 +253,9 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     Prog2 = 0;
     Prog3 = 0;
     MagResult = "";
+    _rebootPrompted = false;
+    _seenCompasses.Clear();
+    _calReports.Clear();
 
     if (_sub1 == -1) {
       _sub1 = comPort.SubscribeToPacketType(
@@ -258,7 +278,7 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_ACCEPT_MAG_CAL, 0, 0, 1, 0, 0, 0, 0));
     } catch (Exception ex) {
@@ -275,7 +295,7 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      await Task.Run(() => comPort.doCommand(
+      await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.DO_CANCEL_MAG_CAL, 0, 0, 1, 0, 0, 0, 0));
     } catch (Exception ex) {
@@ -304,7 +324,7 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
 
     LargeVehicleHeading = value;
     try {
-      bool ok = await Task.Run(() => comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => comPort.doCommand(
           comPort.MAV.sysid, comPort.MAV.compid,
           MAVLink.MAV_CMD.FIXED_MAG_CAL_YAW, (float)value, 0, 0, 0, 0, 0, 0));
       await Dialogs.Alert(
@@ -399,7 +419,7 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
     }
 
     try {
-      return await Task.Run(() => comPort.setParam(
+      return await AppState.RunMavCommandAsync(() => comPort.setParam(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, name, value));
     } catch {
       return false;
@@ -415,50 +435,63 @@ public partial class ConfigCompassLegacyViewModel : ParamPageBase, IDisposable {
   }
 
   private bool ReceivedPacket(MAVLink.MAVLinkMessage packet) {
-    if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS) {
-      var obj = (MAVLink.mavlink_mag_cal_progress_t)packet.data;
-      Dispatcher.UIThread.Post(() => {
-        if (obj.compass_id == 0) {
-          Prog1 = obj.completion_pct;
+    try {
+      if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS
+          && packet.data is MAVLink.mavlink_mag_cal_progress_t obj) {
+        Dispatcher.UIThread.Post(() => {
+          _seenCompasses.Add(obj.compass_id);
+          if (obj.compass_id == 0) {
+            Prog1 = obj.completion_pct;
+          } else if (obj.compass_id == 1) {
+            Prog2 = obj.completion_pct;
+          } else if (obj.compass_id == 2) {
+            Prog3 = obj.completion_pct;
+          }
+        });
+      } else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT
+          && packet.data is MAVLink.mavlink_mag_cal_report_t rep) {
+        if (rep.compass_id == 0 && rep.ofs_x == 0 && rep.cal_status == 0) {
+          return true;
         }
 
-        if (obj.compass_id == 1) {
-          Prog2 = obj.completion_pct;
-        }
+        Dispatcher.UIThread.Post(() => {
+          _seenCompasses.Add(rep.compass_id);
+          _calReports[rep.compass_id] = rep;
 
-        if (obj.compass_id == 2) {
-          Prog3 = obj.completion_pct;
-        }
-      });
-    } else if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT) {
-      var obj = (MAVLink.mavlink_mag_cal_report_t)packet.data;
-      if (obj.compass_id == 0 && obj.ofs_x == 0) {
-        return true;
+          if (rep.compass_id == 0) {
+            Prog1 = 100;
+          } else if (rep.compass_id == 1) {
+            Prog2 = 100;
+          } else if (rep.compass_id == 2) {
+            Prog3 = 100;
+          }
+
+          var sb = new StringBuilder();
+          foreach (var kv in _calReports.OrderBy(k => k.Key)) {
+            var r = kv.Value;
+            sb.AppendLine(
+                $"id:{r.compass_id} x:{r.ofs_x:0.0} y:{r.ofs_y:0.0} z:{r.ofs_z:0.0} "
+                + $"fit:{r.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)r.cal_status}");
+          }
+
+          int expected = Math.Max(_seenCompasses.Count,
+              (FieldUse1.Checked ? 1 : 0) + (FieldUse2.Checked ? 1 : 0) + (FieldUse3.Checked ? 1 : 0));
+          bool allDone = _calReports.Count >= Math.Max(1, expected);
+          bool anySaved = _calReports.Values.Any(r => r.autosaved == 1);
+
+          if (allDone && anySaved) {
+            sb.AppendLine("All compasses calibrated and saved. Please reboot the autopilot.");
+          }
+          MagResult = sb.ToString().TrimEnd();
+
+          if (allDone && anySaved && !_rebootPrompted) {
+            _rebootPrompted = true;
+            StopCal();
+            _ = Dialogs.Alert("Mag Cal", "Compass calibration finished. Please reboot the autopilot.");
+          }
+        });
       }
-
-      Dispatcher.UIThread.Post(() => {
-        if (obj.compass_id == 0) {
-          Prog1 = 100;
-        }
-
-        if (obj.compass_id == 1) {
-          Prog2 = 100;
-        }
-
-        if (obj.compass_id == 2) {
-          Prog3 = 100;
-        }
-
-        MagResult +=
-            $"id:{obj.compass_id} x:{obj.ofs_x:0.0} y:{obj.ofs_y:0.0} z:{obj.ofs_z:0.0} "
-            + $"fit:{obj.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)obj.cal_status}\n";
-
-        if (obj.autosaved == 1) {
-          MagResult += "Calibration saved. Please reboot the autopilot.\n";
-          StopCal();
-          _ = Dialogs.Alert("Mag Cal", "Please reboot the autopilot");
-        }
-      });
+    } catch {
     }
 
     return true;

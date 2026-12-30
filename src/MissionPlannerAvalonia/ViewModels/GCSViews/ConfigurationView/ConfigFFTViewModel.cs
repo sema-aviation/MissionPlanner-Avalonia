@@ -32,9 +32,10 @@ public partial class ConfigFFTViewModel : ParamPageBase {
   }
 
   private void Setup() {
+    var fw = comPort.MAV.cs.firmware.ToString();
     F("INS_LOG_BAT_CNT");
-    F("INS_LOG_BAT_MASK");
-    F("LOG_BITMASK");
+    F("INS_LOG_BAT_MASK", ParamField.HasBitmask("INS_LOG_BAT_MASK", fw) ? "bitmask" : null);
+    F("LOG_BITMASK", ParamField.HasBitmask("LOG_BITMASK", fw) ? "bitmask" : null);
   }
 
   public sealed class FftSeries {
@@ -87,7 +88,7 @@ public partial class ConfigFFTViewModel : ParamPageBase {
         type = int.Parse(item.items[file.dflog.FindMessageOffset(item.msgtype, "type")], CultureInfo.InvariantCulture);
         instance = int.Parse(item.items[file.dflog.FindMessageOffset(item.msgtype, "instance")], CultureInfo.InvariantCulture);
         sensorno = type * 6 + instance;
-        if (sensorno >= alldata.Length) {
+        if (sensorno < 0 || sensorno >= alldata.Length) {
           continue;
         }
         alldata[sensorno].sample_rate = double.Parse(
@@ -96,23 +97,26 @@ public partial class ConfigFFTViewModel : ParamPageBase {
             item.items[file.dflog.FindMessageOffset(item.msgtype, "mul")], CultureInfo.InvariantCulture);
         alldata[sensorno].type = (type == 0 ? "ACC" : "GYR") + instance.ToString(CultureInfo.InvariantCulture);
       } else if (item.msgtype.StartsWith("ISBD", StringComparison.Ordinal)) {
-        if (sensorno >= alldata.Length) {
+        if (sensorno < 0 || sensorno >= alldata.Length || multiplier == 0 || !double.IsFinite(multiplier)) {
           continue;
         }
         if (Convert.ToInt32(item.GetRaw("N"), CultureInfo.InvariantCulture) != ns) {
           continue;
         }
-        if (offsetX == 0) {
+        if (offsetX <= 0) {
           offsetX = file.dflog.FindMessageOffset(item.msgtype, "x");
         }
-        if (offsetY == 0) {
+        if (offsetY <= 0) {
           offsetY = file.dflog.FindMessageOffset(item.msgtype, "y");
         }
-        if (offsetZ == 0) {
+        if (offsetZ <= 0) {
           offsetZ = file.dflog.FindMessageOffset(item.msgtype, "z");
         }
-        if (offsetTime == 0) {
+        if (offsetTime <= 0) {
           offsetTime = file.dflog.FindMessageOffset(item.msgtype, "TimeUS");
+        }
+        if (offsetX < 0 || offsetY < 0 || offsetZ < 0 || offsetTime < 0) {
+          continue;
         }
 
         double time = Convert.ToDouble(item.raw[offsetTime], CultureInfo.InvariantCulture) / 1000.0;
@@ -158,7 +162,8 @@ public partial class ConfigFFTViewModel : ParamPageBase {
     }
 
     foreach (var sensordata in alldata) {
-      if (sensordata.datax.Count <= n) {
+      if (sensordata.datax.Count <= n || sensordata.timedelta <= 0
+          || !double.IsFinite(sensordata.timedelta)) {
         continue;
       }
       double samplerate = Math.Round(1000 / sensordata.timedelta, 1);
@@ -180,7 +185,7 @@ public partial class ConfigFFTViewModel : ParamPageBase {
 
   private void BuildSensorSeries(FFT2 fft, FFT2.datastate sensordata, double samplerate,
                                  int bins, int n, bool indB, FftResult result) {
-    if (samplerate <= 0) {
+    if (!double.IsFinite(samplerate) || samplerate <= 0) {
       return;
     }
     double[] freqt = fft.FreqTable(n, (int)samplerate);
@@ -191,7 +196,7 @@ public partial class ConfigFFTViewModel : ParamPageBase {
     int count = sensordata.datax.Count / n;
     int done = 0;
     var chunk = new double[n];
-    while (count > 1) {
+    while (count >= 1) {
       Accumulate(fft, sensordata.datax, done, n, bins, indB, freqt, avgx, done + count, chunk);
       Accumulate(fft, sensordata.datay, done, n, bins, indB, freqt, avgy, done + count, chunk);
       Accumulate(fft, sensordata.dataz, done, n, bins, indB, freqt, avgz, done + count, chunk);
@@ -219,7 +224,9 @@ public partial class ConfigFFTViewModel : ParamPageBase {
   }
 
   private static void AddShorts(List<double> dest, object raw, double multiplier) {
-    var ua = (BinaryLog.UnionArray)raw;
+    if (multiplier == 0 || !double.IsFinite(multiplier) || raw is not BinaryLog.UnionArray ua) {
+      return;
+    }
     var shorts = ua.Shorts;
     for (int i = 0; i < shorts.Length; i++) {
       dest.Add(shorts[i] / multiplier);

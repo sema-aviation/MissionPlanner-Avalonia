@@ -136,6 +136,9 @@ public partial class FlightPlannerView : UserControl {
       menu.Items.Add(c);
     }
     AddFenceOnly(Item("Set Return Location", (vm, lat, lng) => vm.SetFenceReturn(lat, lng)));
+    AddFenceOnly(Item("Add Exclusion Polygon Vertex", (vm, lat, lng) => vm.AddFenceExclusion(lat, lng)));
+    AddFenceOnly(Item("Add Inclusion Circle…", (vm, lat, lng) => _ = vm.AddFenceCircle(lat, lng, inclusion: true)));
+    AddFenceOnly(Item("Add Exclusion Circle…", (vm, lat, lng) => _ = vm.AddFenceCircle(lat, lng, inclusion: false)));
     AddMissionOnly(new Separator());
     AddMissionOnly(Item("Insert at Current Position", (vm, _, _) => vm.InsertAtCurrentPosition()));
     AddMissionOnly(Item("Insert Spline WP", (vm, lat, lng) => vm.AddSplineWp(lat, lng)));
@@ -207,19 +210,29 @@ public partial class FlightPlannerView : UserControl {
     Map?.SetZoomLevel(e.NewValue);
   }
 
-  private void ShowElevationGraph() {
-    if (Vm?.BuildElevationProfile() is not { } p) {
-      if (Vm != null) {
-        Vm.Status = "Need at least 2 waypoints for elevation graph.";
+  private async void ShowElevationGraph() {
+    try {
+      if (Vm == null) {
+        return;
       }
-      return;
-    }
-    var win = new ElevationGraphWindow(p.Dist, p.Terrain, p.Planned,
-        MissionPlanner.CurrentState.AltUnit, MissionPlanner.CurrentState.DistanceUnit);
-    if (TopLevel.GetTopLevel(this) is Window owner) {
-      win.Show(owner);
-    } else {
-      win.Show();
+      Vm.Status = "Computing elevation profile…";
+      var p = await Vm.BuildElevationProfileAsync();
+      if (p is not { } profile) {
+        Vm.Status = "Need at least 2 waypoints for elevation graph.";
+        return;
+      }
+      Vm.Status = "Elevation profile ready.";
+      var win = new ElevationGraphWindow(profile.Dist, profile.Terrain, profile.Planned,
+          MissionPlanner.CurrentState.AltUnit, MissionPlanner.CurrentState.DistanceUnit);
+      if (TopLevel.GetTopLevel(this) is Window owner) {
+        win.Show(owner);
+      } else {
+        win.Show();
+      }
+    } catch (Exception ex) {
+      if (Vm != null) {
+        Vm.Status = "Elevation graph failed: " + ex.Message;
+      }
     }
   }
 
@@ -228,25 +241,34 @@ public partial class FlightPlannerView : UserControl {
   };
 
   private async void OnLoadNoFly(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top == null) {
-      return;
-    }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top == null) {
+        return;
+      }
 
-    var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
-      Title = "Load NoFly Overlay",
-      AllowMultiple = false,
-      FileTypeFilter = new[] { _noFlyType },
-    });
-    var path = files.FirstOrDefault()?.TryGetLocalPath();
-    if (path == null) {
-      return;
-    }
+      var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+        Title = "Load NoFly Overlay",
+        AllowMultiple = false,
+        FileTypeFilter = new[] { _noFlyType },
+      });
+      var path = files.FirstOrDefault()?.TryGetLocalPath();
+      if (path == null) {
+        return;
+      }
 
-    var layer = Services.NoFlyOverlay.BuildLayer(path);
-    Map.SetNoFlyLayer(layer);
-    if (Vm != null) {
-      Vm.Status = layer == null ? "No NoFly polygons found." : "NoFly overlay loaded.";
+      if (Vm != null) {
+        Vm.Status = "Loading NoFly overlay…";
+      }
+      var layer = await Task.Run(() => Services.NoFlyOverlay.BuildLayer(path));
+      Map.SetNoFlyLayer(layer);
+      if (Vm != null) {
+        Vm.Status = layer == null ? "No NoFly polygons found." : "NoFly overlay loaded.";
+      }
+    } catch (Exception ex) {
+      if (Vm != null) {
+        Vm.Status = "NoFly load failed: " + ex.Message;
+      }
     }
   }
 
@@ -342,40 +364,52 @@ public partial class FlightPlannerView : UserControl {
   }
 
   private async void OnLoadFile(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || Vm is null) {
-      return;
-    }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null || Vm is null) {
+        return;
+      }
 
-    var files = await top.StorageProvider.OpenFilePickerAsync(
-        new FilePickerOpenOptions {
-          Title = "Load Mission",
-          AllowMultiple = false,
-          FileTypeFilter = new[] { _wpType },
-        }
-    );
-    var file = files.FirstOrDefault();
-    if (file?.TryGetLocalPath() is { } path) {
-      await Vm.LoadFileAsync(path);
+      var files = await top.StorageProvider.OpenFilePickerAsync(
+          new FilePickerOpenOptions {
+            Title = "Load Mission",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { _wpType },
+          }
+      );
+      var file = files.FirstOrDefault();
+      if (file?.TryGetLocalPath() is { } path) {
+        await Vm.LoadFileAsync(path);
+      }
+    } catch (Exception ex) {
+      if (Vm != null) {
+        Vm.Status = "Load failed: " + ex.Message;
+      }
     }
   }
 
   private async void OnSaveFile(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || Vm is null) {
-      return;
-    }
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null || Vm is null) {
+        return;
+      }
 
-    var file = await top.StorageProvider.SaveFilePickerAsync(
-        new FilePickerSaveOptions {
-          Title = "Save Mission",
-          DefaultExtension = "waypoints",
-          SuggestedFileName = "mission.waypoints",
-          FileTypeChoices = new[] { _wpType },
-        }
-    );
-    if (file?.TryGetLocalPath() is { } path) {
-      await Vm.SaveFileAsync(path);
+      var file = await top.StorageProvider.SaveFilePickerAsync(
+          new FilePickerSaveOptions {
+            Title = "Save Mission",
+            DefaultExtension = "waypoints",
+            SuggestedFileName = "mission.waypoints",
+            FileTypeChoices = new[] { _wpType },
+          }
+      );
+      if (file?.TryGetLocalPath() is { } path) {
+        await Vm.SaveFileAsync(path);
+      }
+    } catch (Exception ex) {
+      if (Vm != null) {
+        Vm.Status = "Save failed: " + ex.Message;
+      }
     }
   }
 
@@ -386,24 +420,24 @@ public partial class FlightPlannerView : UserControl {
   }
 
   private async void OnLoadKmlOverlay(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null) {
-      return;
-    }
-
-    var files = await top.StorageProvider.OpenFilePickerAsync(
-        new FilePickerOpenOptions {
-          Title = "Load KML Overlay",
-          AllowMultiple = false,
-          FileTypeFilter = new[] { _kmlType },
-        }
-    );
-    if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) {
-      return;
-    }
-
     try {
-      var track = ParseKmlTrack(path);
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null) {
+        return;
+      }
+
+      var files = await top.StorageProvider.OpenFilePickerAsync(
+          new FilePickerOpenOptions {
+            Title = "Load KML Overlay",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { _kmlType },
+          }
+      );
+      if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) {
+        return;
+      }
+
+      var track = await Task.Run(() => ParseKmlTrack(path));
       if (track.Count >= 2) {
         Map.ShowKmlTrack(track);
       }
@@ -449,13 +483,19 @@ public partial class FlightPlannerView : UserControl {
   }
 
   private async void OnInjectCustomMap(object? sender, RoutedEventArgs e) {
-    var url = await PromptAsync("Inject Custom Map",
-        "Tile URL template (use {x} {y} {z}):",
-        "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
-    if (!string.IsNullOrWhiteSpace(url)) {
-      Map.SetCustomTileSource(url);
+    try {
+      var url = await PromptAsync("Inject Custom Map",
+          "Tile URL template (use {x} {y} {z}):",
+          "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+      if (!string.IsNullOrWhiteSpace(url)) {
+        Map.SetCustomTileSource(url);
+        if (Vm != null) {
+          Vm.Status = "Custom tile source applied.";
+        }
+      }
+    } catch (Exception ex) {
       if (Vm != null) {
-        Vm.Status = "Custom tile source applied.";
+        Vm.Status = "Custom map failed: " + ex.Message;
       }
     }
   }

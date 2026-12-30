@@ -1,4 +1,6 @@
+using System;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MissionPlanner;
@@ -34,10 +36,14 @@ public partial class ConnectionOptionsViewModel : ViewModelBase {
 
   [RelayCommand]
   private void Apply() {
-    Settings.Instance[_baudKey] = SelectedBaud.ToString();
-    Settings.Instance[_heartbeatKey] = SendGcsHeartbeat.ToString();
-    GcsSysid = AppState.SetGcsSysId(GcsSysid);
-    Settings.Instance.Save();
-    Status = "Saved.";
+    try {
+      Settings.Instance[_baudKey] = SelectedBaud.ToString(CultureInfo.InvariantCulture);
+      Settings.Instance[_heartbeatKey] = SendGcsHeartbeat.ToString();
+      GcsSysid = AppState.SetGcsSysId(GcsSysid);
+      Settings.Instance.Save();
+      Status = "Saved.";
+    } catch (Exception ex) {
+      Status = "Save failed: " + ex.Message;
+    }
   }
 }

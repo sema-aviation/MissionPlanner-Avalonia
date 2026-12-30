@@ -64,16 +64,22 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycl
     RefreshDevices();
     LoadedConfig = "Loaded Config for " + _comPort.MAV.cs.firmware;
 
-    var temp = JoystickBase.Create(() => _comPort);
-    for (int a = 1; a <= _maxAxis; a++) {
-      var cfg = temp.getChannel(a);
-      Axes.Add(new JoyAxisRow(a) {
-        Axis = (cfg.axis).ToString(),
-        Expo = cfg.expo,
-        Reverse = cfg.reverse,
-      });
+    try {
+      using var temp = JoystickBase.Create(() => _comPort);
+      for (int a = 1; a <= _maxAxis; a++) {
+        var cfg = temp.getChannel(a);
+        Axes.Add(new JoyAxisRow(a) {
+          Axis = (cfg.axis).ToString(),
+          Expo = cfg.expo,
+          Reverse = cfg.reverse,
+        });
+      }
+    } catch (Exception ex) {
+      Status = "Joystick initialization failed: " + ex.Message;
+      for (int a = 1; a <= _maxAxis; a++) {
+        Axes.Add(new JoyAxisRow(a) { Axis = "None" });
+      }
     }
-    temp.Dispose();
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
@@ -351,20 +357,21 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycl
   }
 
   private void Pump() {
-    if (_joystick == null || !_joystick.enabled) {
+    var joy = _joystick;
+    if (joy == null || !joy.enabled) {
       return;
     }
 
-    _joystick.elevons = Elevons;
-    _joystick.manual_control = ManualControl;
-
     try {
+      joy.elevons = Elevons;
+      joy.manual_control = ManualControl;
+
       foreach (var row in Axes) {
-        row.Value = _joystick.getValueForChannel(row.ChannelNo);
+        row.Value = joy.getValueForChannel(row.ChannelNo);
       }
 
       foreach (var row in Buttons) {
-        row.Pressed = _joystick.isButtonPressed(row.Index);
+        row.Pressed = joy.isButtonPressed(row.Index);
       }
     } catch {
     }
@@ -540,7 +547,10 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycl
 
     var owner = (Application.Current?.ApplicationLifetime
                  as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
-    return owner != null ? w.ShowDialog<bool>(owner) : w.ShowDialog<bool>(w);
+    if (owner == null) {
+      return Task.FromResult(false);
+    }
+    return w.ShowDialog<bool>(owner);
   }
 
   private static async Task<string?> PickFileAsync(string title, string pattern, string desc) {
@@ -577,13 +587,24 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycl
 
   public void Dispose() {
     _timer.Stop();
-    try {
-      _joystick?.UnAcquireJoyStick();
-    } catch {
-    }
-
-    _joystick?.Dispose();
+    var joy = _joystick;
     _joystick = null;
+    if (joy != null) {
+      _ = Task.Run(() => {
+        try {
+          joy.clearRCOverride();
+        } catch {
+        }
+        try {
+          joy.UnAcquireJoyStick();
+        } catch {
+        }
+        try {
+          joy.Dispose();
+        } catch {
+        }
+      });
+    }
   }
 }
 

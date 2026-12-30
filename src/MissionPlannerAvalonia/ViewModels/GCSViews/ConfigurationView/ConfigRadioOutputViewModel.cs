@@ -35,6 +35,9 @@ public partial class ConfigRadioOutputViewModel : ViewModelBase, IBackstageLifec
   }
 
   public void OnActivated() {
+    foreach (var row in Rows) {
+      row.Reload();
+    }
     Pump();
     _timer.Start();
   }
@@ -42,9 +45,15 @@ public partial class ConfigRadioOutputViewModel : ViewModelBase, IBackstageLifec
   public void OnDeactivated() => _timer.Stop();
 
   private void Pump() {
-    var cs = _comPort.MAV.cs;
-    foreach (var row in Rows) {
-      row.UpdatePwm(cs);
+    try {
+      var cs = _comPort.MAV?.cs;
+      if (cs == null) {
+        return;
+      }
+      foreach (var row in Rows) {
+        row.UpdatePwm(cs);
+      }
+    } catch {
     }
   }
 
@@ -75,9 +84,20 @@ public partial class ServoOutputRow : ObservableObject {
     Max = new ParamField($"{servo}_MAX");
   }
 
+  public void Reload() {
+    Reversed.Reload();
+    Function.Reload();
+    Min.Reload();
+    Trim.Reload();
+    Max.Reload();
+  }
+
   public void UpdatePwm(object cs) {
     if (_pwmProp?.GetValue(cs) is { } v) {
-      Pwm = Convert.ToDouble(v);
+      double d = Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture);
+      if (double.IsFinite(d)) {
+        Pwm = d;
+      }
     }
   }
 }

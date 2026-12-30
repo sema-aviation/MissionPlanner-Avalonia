@@ -21,6 +21,10 @@
               IsEnabled="{Binding !IsBusy}" />
       <Button Content="Download Selected" Command="{Binding DownloadCommand}"
               IsEnabled="{Binding !IsBusy}" />
+      <Button Content="Cancel" Command="{Binding CancelCommand}"
+              IsEnabled="{Binding IsBusy}" />
+      <Button Content="Erase All Logs" Command="{Binding EraseAllCommand}"
+              IsEnabled="{Binding !IsBusy}" />
     </StackPanel>
 
     <Border Grid.Row="1" BorderBrush="#666" BorderThickness="1">

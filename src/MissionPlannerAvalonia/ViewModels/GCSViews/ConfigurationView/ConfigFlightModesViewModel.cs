@@ -90,6 +90,8 @@ public partial class ConfigFlightModesViewModel : ViewModelBase, IBackstageLifec
   }
 
   public void OnActivated() {
+    SaveModesText = "Save Modes";
+    LoadValues();
     Tick();
     _timer.Start();
   }
@@ -146,18 +148,25 @@ public partial class ConfigFlightModesViewModel : ViewModelBase, IBackstageLifec
   }
 
   private void Tick() {
-    CurrentMode = _comPort.MAV.cs.mode ?? "";
+    try {
+      var cs = _comPort.MAV?.cs;
+      if (cs == null) {
+        return;
+      }
+      CurrentMode = cs.mode ?? "";
 
-    float pwm = 0;
-    var ch = ActiveChannel();
-    if (ch > 0) {
-      pwm = ChannelIn(ch);
-      CurrentPwm = ch + ": " + pwm;
-    }
+      float pwm = 0;
+      var ch = ActiveChannel();
+      if (ch > 0) {
+        pwm = ChannelIn(ch);
+        CurrentPwm = ch + ": " + pwm;
+      }
 
-    var active = ActiveIndex(pwm);
-    for (int i = 0; i < Rows.Count; i++) {
-      Rows[i].Active = i == active;
+      var active = ActiveIndex(pwm);
+      for (int i = 0; i < Rows.Count; i++) {
+        Rows[i].Active = i == active;
+      }
+    } catch {
     }
   }
 
@@ -232,7 +241,7 @@ public partial class ConfigFlightModesViewModel : ViewModelBase, IBackstageLifec
 
         var name = _prefix + (i + 1);
         var v = mode.Value;
-        await Task.Run(() => _comPort.setParam(sysid, compid, name, v));
+        await AppState.RunMavCommandAsync(() => _comPort.setParam(sysid, compid, name, v));
       }
 
       if (_isCopter) {
@@ -258,7 +267,7 @@ public partial class ConfigFlightModesViewModel : ViewModelBase, IBackstageLifec
       }
     }
 
-    await Task.Run(() => _comPort.setParam(sysid, compid, param, mask));
+    await AppState.RunMavCommandAsync(() => _comPort.setParam(sysid, compid, param, mask));
   }
 
   public void Dispose() {

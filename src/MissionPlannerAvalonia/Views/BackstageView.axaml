@@ -32,15 +32,23 @@
               HorizontalAlignment="Stretch"
               HorizontalContentAlignment="Left"
             >
-              <Grid ColumnDefinitions="*,Auto">
+              <Grid ColumnDefinitions="Auto,*,Auto">
                 <TextBlock
                   Grid.Column="0"
+                  Text="{Binding ExpandGlyph}"
+                  IsVisible="{Binding IsHeader}"
+                  Margin="0,0,6,0"
+                  VerticalAlignment="Center"
+                  Foreground="{DynamicResource MpAccentBrush}"
+                />
+                <TextBlock
+                  Grid.Column="1"
                   Text="{Binding Header}"
                   VerticalAlignment="Center"
                   TextTrimming="CharacterEllipsis"
                 />
                 <Border
-                  Grid.Column="1"
+                  Grid.Column="2"
                   IsVisible="{Binding HasBadge}"
                   Background="#8A5A00"
                   CornerRadius="3"

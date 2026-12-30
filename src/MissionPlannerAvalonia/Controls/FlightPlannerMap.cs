@@ -112,17 +112,36 @@ public class FlightPlannerMap : MapControl {
   private double _lastVehLng = double.NaN;
   private double _lastVehYaw = double.NaN;
 
+  private bool _attached;
+
   protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
     base.OnAttachedToVisualTree(e);
+    _attached = true;
     AppState.PlannerSettingChanged += OnPlannerSettingChanged;
     _timer.Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs());
-    _timer.Start();
+    if (IsEffectivelyVisible) {
+      _timer.Start();
+    }
   }
 
   protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
     base.OnDetachedFromVisualTree(e);
+    _attached = false;
     AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
     _timer.Stop();
+  }
+
+  protected override void OnPropertyChanged(Avalonia.AvaloniaPropertyChangedEventArgs change) {
+    base.OnPropertyChanged(change);
+    if (change.Property == IsVisibleProperty && _attached) {
+      if (IsEffectivelyVisible) {
+        if (!_timer.IsEnabled) {
+          _timer.Start();
+        }
+      } else if (_timer.IsEnabled) {
+        _timer.Stop();
+      }
+    }
   }
 
   private void OnPlannerSettingChanged(string key) {
@@ -341,9 +360,28 @@ public class FlightPlannerMap : MapControl {
     }
 
     if (!rally) {
-      if (fence && line.Count >= 3) {
-        line.Add(line[0]);
-        AddPolyline(_route, line, markerColor, 3);
+      if (fence) {
+        int idx = 0;
+        while (idx < _wps.Count) {
+          var cmd = (MAVLink.MAV_CMD)_wps[idx].Cmd;
+          if (cmd is MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION
+              or MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION) {
+            var polyPts = new List<MPoint>();
+            while (idx < _wps.Count && (MAVLink.MAV_CMD)_wps[idx].Cmd == cmd) {
+              polyPts.Add(line[idx]);
+              idx++;
+            }
+            if (polyPts.Count >= 3) {
+              polyPts.Add(polyPts[0]);
+              var polyColor = cmd == MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_EXCLUSION
+                  ? new Color(0xCC, 0x30, 0xFF)
+                  : markerColor;
+              AddPolyline(_route, polyPts, polyColor, 3);
+            }
+          } else {
+            idx++;
+          }
+        }
       } else {
         AddRoute(line, markerColor, 4);
       }
@@ -386,14 +424,21 @@ public class FlightPlannerMap : MapControl {
   }
 
   private void AddDistanceLabels() {
+    double distMult = MissionPlanner.CurrentState.multiplierdist > 0
+        ? MissionPlanner.CurrentState.multiplierdist
+        : 1.0;
+    string unit = MissionPlanner.CurrentState.DistanceUnit ?? "m";
     for (int i = 1; i < _wps.Count; i++) {
       var a = _wps[i - 1];
       var b = _wps[i];
-      double d = Haversine(a.Lat, a.Lng, b.Lat, b.Lng);
+      double d = Haversine(a.Lat, a.Lng, b.Lat, b.Lng) * distMult;
       var (x, y) = SphericalMercator.FromLonLat((a.Lng + b.Lng) / 2, (a.Lat + b.Lat) / 2);
       var f = new PointFeature(new MPoint(x, y));
+      string txt = unit == "m" && d >= 1000
+          ? (d / 1000).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "km"
+          : d.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + unit;
       f.Styles.Add(new LabelStyle {
-        Text = d >= 1000 ? (d / 1000).ToString("0.0") + "km" : d.ToString("0") + "m",
+        Text = txt,
         ForeColor = Color.White,
         BackColor = new Brush(new Color(0, 0, 0, 140)),
         Font = new Font { Size = 10 },
@@ -556,6 +601,7 @@ public class FlightPlannerMap : MapControl {
         new GlobalSphericalMercator(),
         url,
         name: type,
+        persistentCache: MapView.TryCreateTileCache(type),
         attribution: new BruTile.Attribution(type));
     return new TileLayer(src) { Name = type };
   }
@@ -594,13 +640,14 @@ public class FlightPlannerMap : MapControl {
     }
   }
 
-  private void RedrawWaypointsThrottled() {
+  private bool RedrawWaypointsThrottled() {
     long now = Environment.TickCount64;
     if (now - _lastDragRedrawTick < _dragRedrawIntervalMs) {
-      return;
+      return false;
     }
     _lastDragRedrawTick = now;
     RedrawWaypoints();
+    return true;
   }
 
   private void OnMapPointerMoved(object? sender, MapEventArgs e) {
@@ -623,14 +670,15 @@ public class FlightPlannerMap : MapControl {
         _wps[gi] = gw;
         batch.Add((gw.Seq, nlat, nlng));
       }
-      if (WaypointsBatchMoved != null) {
-        WaypointsBatchMoved.Invoke(batch);
-      } else {
-        foreach (var item in batch) {
-          WaypointDragMoved?.Invoke(item.Seq, item.Lat, item.Lng);
+      if (RedrawWaypointsThrottled()) {
+        if (WaypointsBatchMoved != null) {
+          WaypointsBatchMoved.Invoke(batch);
+        } else {
+          foreach (var item in batch) {
+            WaypointDragMoved?.Invoke(item.Seq, item.Lat, item.Lng);
+          }
         }
       }
-      RedrawWaypointsThrottled();
       e.Handled = true;
       return;
     }
@@ -657,8 +705,9 @@ public class FlightPlannerMap : MapControl {
     w.Lat = lat;
     w.Lng = lng;
     _wps[_dragIndex] = w;
-    RedrawWaypointsThrottled();
-    WaypointDragMoved?.Invoke(w.Seq, lat, lng);
+    if (RedrawWaypointsThrottled()) {
+      WaypointDragMoved?.Invoke(w.Seq, lat, lng);
+    }
     e.Handled = true;
   }
 

@@ -84,7 +84,10 @@
       </StackPanel>
 
       <TextBlock Classes="fieldlbl" Text="A reboot is required to adjust the ordering." Margin="0,4,0,0" />
-      <Button Content="Reboot" Command="{Binding RebootCommand}" HorizontalAlignment="Left" />
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button Content="Reboot" Command="{Binding RebootCommand}" />
+        <Button Content="Refresh Params" Command="{Binding RefreshCommand}" />
+      </StackPanel>
 
       <TextBlock Classes="fieldlbl" Text="A mag calibration is required to remap the above changes." Margin="0,4,0,0" />
       <TextBlock
@@ -117,7 +120,7 @@
 
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock Classes="fieldlbl" Text="Fitness" VerticalAlignment="Center" />
-                <ComboBox MinWidth="160" ItemsSource="{Binding Fields[8].Options}" SelectedItem="{Binding Fields[8].SelectedOption}" />
+                <ComboBox MinWidth="160" ItemsSource="{Binding FieldFitness.Options}" SelectedItem="{Binding FieldFitness.SelectedOption}" />
                 <TextBlock Classes="fieldlbl" FontWeight="Bold" Text="Relax fitness if calibration fails" VerticalAlignment="Center" />
               </StackPanel>
             </StackPanel>
@@ -195,8 +198,6 @@
             />
             <Button Grid.Column="2" Content="Write Declination" Command="{Binding WriteDeclinationCommand}" Margin="8,0,0,0" />
           </Grid>
-
-          <Button Content="Pixhawk/Cube (onboard)" Command="{Binding QuickPixhawkCommand}" HorizontalAlignment="Left" />
         </StackPanel>
       </Border>
     </StackPanel>

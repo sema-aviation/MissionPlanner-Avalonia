@@ -11,7 +11,7 @@ namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class ConfigMountViewModel : ViewModelBase {
   internal readonly MAVLinkInterface _comPort = AppState.comPort;
-  private const string _paramHead = "MNT_";
+  private readonly string _paramHead;
 
   private const string _relay = "Relay";
   private const string _transistor = "Transistor";
@@ -21,14 +21,15 @@ public partial class ConfigMountViewModel : ViewModelBase {
   private readonly string _typeParam;
 
   public ConfigMountViewModel() {
+    _paramHead = !HasParam("MNT_TYPE") && HasParam("MNT1_TYPE") ? "MNT1_" : "MNT_";
     var family = _comPort.MAV.param.ContainsKey("SERVO1_MIN") ? "SERVO" : "RC";
     var channels = BuildChannelNames(family);
 
-    Tilt = new MountAxisViewModel(this, "Tilt", 7, "ANGMIN_TIL", "ANGMAX_TIL", "RC_IN_TILT",
+    Tilt = new MountAxisViewModel(this, _paramHead, "Tilt", 7, "ANGMIN_TIL", "ANGMAX_TIL", "RC_IN_TILT",
         -90, 0, 0, 90, channels);
-    Roll = new MountAxisViewModel(this, "Roll", 8, "ANGMIN_ROL", "ANGMAX_ROL", "RC_IN_ROLL",
+    Roll = new MountAxisViewModel(this, _paramHead, "Roll", 8, "ANGMIN_ROL", "ANGMAX_ROL", "RC_IN_ROLL",
         -90, 0, 0, 90, channels);
-    Pan = new MountAxisViewModel(this, "Pan", 6, "ANGMIN_PAN", "ANGMAX_PAN", "RC_IN_PAN",
+    Pan = new MountAxisViewModel(this, _paramHead, "Pan", 6, "ANGMIN_PAN", "ANGMAX_PAN", "RC_IN_PAN",
         -180, 0, 0, 180, channels);
 
     ShutterChannels.Add(_disable);
@@ -38,9 +39,7 @@ public partial class ConfigMountViewModel : ViewModelBase {
     ShutterChannels.Add(_relay);
     ShutterChannels.Add(_transistor);
 
-    _typeParam = HasParam(_paramHead + "TYPE") ? _paramHead + "TYPE"
-        : HasParam("MNT1_TYPE") ? "MNT1_TYPE"
-        : _paramHead + "TYPE";
+    _typeParam = _paramHead + "TYPE";
     foreach (var kv in SafeOptions(_typeParam)) {
       MountTypes.Add(new ParamOption(kv.Key, kv.Value));
     }
@@ -82,12 +81,20 @@ public partial class ConfigMountViewModel : ViewModelBase {
   [ObservableProperty]
   private string _status = "";
 
+  private string[] SnapshotParamKeys() {
+    try {
+      return _comPort.MAV.param.Keys.ToArray();
+    } catch {
+      return Array.Empty<string>();
+    }
+  }
+
   private void Reload() {
     _startup = true;
 
     SelectedShutter = "";
-    foreach (var name in _comPort.MAV.param.Keys.ToList()) {
-      if (!name.EndsWith("_FUNCTION")) {
+    foreach (var name in SnapshotParamKeys()) {
+      if (!name.EndsWith("_FUNCTION") || !_comPort.MAV.param.ContainsKey(name)) {
         continue;
       }
       var ch = name.Replace("_FUNCTION", "");
@@ -236,7 +243,7 @@ public partial class ConfigMountViewModel : ViewModelBase {
   }
 
   private IEnumerable<string> ChannelNamesWithFunction() {
-    foreach (var name in _comPort.MAV.param.Keys.ToList()) {
+    foreach (var name in SnapshotParamKeys()) {
       if (name.EndsWith("_FUNCTION")) {
         yield return name.Replace("_FUNCTION", "");
       }
@@ -252,6 +259,9 @@ public partial class ConfigMountViewModel : ViewModelBase {
 
   [Obsolete]
   internal async void SetParam(string name, double value) {
+    if (!double.IsFinite(value)) {
+      return;
+    }
     if (!Online) {
       if (HasParam(name)) {
         _comPort.MAV.param[name].Value = value;
@@ -262,7 +272,7 @@ public partial class ConfigMountViewModel : ViewModelBase {
     try {
       var n = name;
       var v = value;
-      var ok = await Task.Run(() => _comPort.setParam(n, v, true));
+      var ok = await AppState.RunMavCommandAsync(() => _comPort.setParam(n, v, true));
       Status = ok ? name + " set" : name + " write failed";
     } catch (Exception ex) {
       Status = ex.Message;
@@ -302,16 +312,16 @@ public partial class MountAxisViewModel : ObservableObject {
   private readonly string _rcIn;
   private bool _suppress;
 
-  public MountAxisViewModel(ConfigMountViewModel parent, string header, int role,
+  public MountAxisViewModel(ConfigMountViewModel parent, string paramHead, string header, int role,
       string angMinSuffix, string angMaxSuffix, string rcInSuffix,
       double angleMinLo, double angleMinHi, double angleMaxLo, double angleMaxHi,
       IEnumerable<string> channels) {
     _parent = parent;
     Header = header;
     _role = role;
-    _angMin = "MNT_" + angMinSuffix;
-    _angMax = "MNT_" + angMaxSuffix;
-    _rcIn = "MNT_" + rcInSuffix;
+    _angMin = paramHead + angMinSuffix;
+    _angMax = paramHead + angMaxSuffix;
+    _rcIn = paramHead + rcInSuffix;
     AngleMinLowerBound = angleMinLo;
     AngleMinUpperBound = angleMinHi;
     AngleMaxLowerBound = angleMaxLo;

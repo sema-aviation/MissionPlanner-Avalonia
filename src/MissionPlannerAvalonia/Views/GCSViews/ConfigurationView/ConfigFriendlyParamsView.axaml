@@ -47,75 +47,83 @@
       />
     </StackPanel>
 
-    <ScrollViewer Grid.Row="2">
-      <ItemsControl ItemsSource="{Binding Fields}">
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="cv:ParamField">
-            <Grid ColumnDefinitions="32,220,200,Auto,*" Margin="0,3">
-              <ToggleButton Grid.Column="0" Classes="star" IsChecked="{Binding Fav}" />
+    <ListBox
+      Grid.Row="2"
+      ItemsSource="{Binding Fields}"
+      Background="Transparent"
+      BorderThickness="0"
+    >
+      <ListBox.ItemsPanel>
+        <ItemsPanelTemplate>
+          <VirtualizingStackPanel />
+        </ItemsPanelTemplate>
+      </ListBox.ItemsPanel>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="cv:ParamField">
+          <Grid ColumnDefinitions="32,220,200,Auto,*" Margin="0,3">
+            <ToggleButton Grid.Column="0" Classes="star" IsChecked="{Binding Fav}" />
 
-              <TextBlock
-                Grid.Column="1"
-                Text="{Binding Label}"
-                Classes="fieldlbl"
-                ToolTip.Tip="{Binding Description}"
-                TextWrapping="Wrap"
-                Margin="0,0,8,0"
-              />
+            <TextBlock
+              Grid.Column="1"
+              Text="{Binding Label}"
+              Classes="fieldlbl"
+              ToolTip.Tip="{Binding Description}"
+              TextWrapping="Wrap"
+              Margin="0,0,8,0"
+            />
 
-              <ComboBox
-                Grid.Column="2"
-                IsVisible="{Binding IsCombo}"
+            <ComboBox
+              Grid.Column="2"
+              IsVisible="{Binding IsCombo}"
+              MinWidth="180"
+              ItemsSource="{Binding Options}"
+              SelectedItem="{Binding SelectedOption}"
+            />
+            <CheckBox Grid.Column="2" IsVisible="{Binding IsBool}" IsChecked="{Binding Checked}" />
+
+            <Button
+              Grid.Column="2"
+              IsVisible="{Binding IsBitmask}"
+              MinWidth="180"
+              HorizontalContentAlignment="Left"
+              Content="{Binding BitmaskSummary}"
+            >
+              <Button.Flyout>
+                <Flyout>
+                  <ScrollViewer MaxHeight="320">
+                    <ItemsControl ItemsSource="{Binding BitOptions}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="cv:BitOption">
+                          <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSet}" />
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                </Flyout>
+              </Button.Flyout>
+            </Button>
+
+            <Border Grid.Column="2" IsVisible="{Binding IsNumeric}" Classes.oor="{Binding IsOutOfRange}">
+              <NumericUpDown
                 MinWidth="180"
-                ItemsSource="{Binding Options}"
-                SelectedItem="{Binding SelectedOption}"
+                Value="{Binding Value}"
+                Minimum="{Binding Min}"
+                Maximum="{Binding Max}"
+                Increment="{Binding Increment}"
+                FormatString="0.######"
               />
-              <CheckBox Grid.Column="2" IsVisible="{Binding IsBool}" IsChecked="{Binding Checked}" />
+            </Border>
 
-              <Button
-                Grid.Column="2"
-                IsVisible="{Binding IsBitmask}"
-                MinWidth="180"
-                HorizontalContentAlignment="Left"
-                Content="{Binding BitmaskSummary}"
-              >
-                <Button.Flyout>
-                  <Flyout>
-                    <ScrollViewer MaxHeight="320">
-                      <ItemsControl ItemsSource="{Binding BitOptions}">
-                        <ItemsControl.ItemTemplate>
-                          <DataTemplate x:DataType="cv:BitOption">
-                            <CheckBox Content="{Binding Label}" IsChecked="{Binding IsSet}" />
-                          </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                      </ItemsControl>
-                    </ScrollViewer>
-                  </Flyout>
-                </Button.Flyout>
-              </Button>
-
-              <Border Grid.Column="2" IsVisible="{Binding IsNumeric}" Classes.oor="{Binding IsOutOfRange}">
-                <NumericUpDown
-                  MinWidth="180"
-                  Value="{Binding Value}"
-                  Minimum="{Binding Min}"
-                  Maximum="{Binding Max}"
-                  Increment="{Binding Increment}"
-                  FormatString="0.######"
-                />
-              </Border>
-
-              <TextBlock Grid.Column="3" Text="{Binding Units}" Classes="fieldlbl" Margin="8,0" />
-              <TextBlock
-                Grid.Column="4"
-                Text="{Binding Status}"
-                Foreground="{DynamicResource MpAccentBrush}"
-                VerticalAlignment="Center"
-              />
-            </Grid>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-    </ScrollViewer>
+            <TextBlock Grid.Column="3" Text="{Binding Units}" Classes="fieldlbl" Margin="8,0" />
+            <TextBlock
+              Grid.Column="4"
+              Text="{Binding Status}"
+              Foreground="{DynamicResource MpAccentBrush}"
+              VerticalAlignment="Center"
+            />
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
   </Grid>
 </UserControl>

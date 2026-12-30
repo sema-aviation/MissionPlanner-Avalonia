@@ -28,6 +28,35 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
   public ObservableCollection<int> Bauds { get; } =
       new() { 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600 };
 
+  public ObservableCollection<VehicleOption> Vehicles { get; } = new();
+
+  [ObservableProperty]
+  private VehicleOption? _selectedVehicle;
+
+  [ObservableProperty]
+  private bool _hasMultipleVehicles;
+
+  private bool _syncingVehicles;
+  private int _lastProgressPct = -1;
+  private string _lastProgressStatus = "";
+  private int _progressFlushPending;
+
+  partial void OnSelectedVehicleChanged(VehicleOption? value) {
+    if (_syncingVehicles || value == null) {
+      return;
+    }
+    try {
+      _comPort.sysidcurrent = value.SysId;
+      _comPort.compidcurrent = value.CompId;
+      AppState.RaiseConnectionChanged();
+    } catch {
+    }
+  }
+
+  public sealed record VehicleOption(byte SysId, byte CompId, string Label) {
+    public override string ToString() => Label;
+  }
+
   [ObservableProperty]
   private string? _selectedPort;
 
@@ -69,7 +98,12 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     } catch {
     }
     _comPort.Progress += OnProgress;
-    RefreshPorts();
+    Ports.Add("AUTO");
+    foreach (var net in new[] { "TCP", "UDP", "UDPCl", "WS" }) {
+      Ports.Add(net);
+    }
+    SelectedPort = "AUTO";
+    _ = RefreshPortsAsync();
   }
 
   private Services.ProgressReporter? _connectDialog;
@@ -198,10 +232,14 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
           }
 
           var now = DateTime.UtcNow;
-          if (!isConnecting && (readAny || (now - lastSettingsUpdate).TotalMilliseconds >= 50)) {
+          if (!isConnecting && (now - lastSettingsUpdate).TotalMilliseconds >= 50) {
             lastSettingsUpdate = now;
-            foreach (var mav in _comPort.MAVlist.ToArray()) {
+            var mavs = _comPort.MAVlist.ToArray();
+            foreach (var mav in mavs) {
               mav.cs.UpdateCurrentSettings(null, false, _comPort, mav);
+            }
+            if (mavs.Length != Vehicles.Count) {
+              Dispatcher.UIThread.Post(RefreshVehicles);
             }
           }
 
@@ -272,7 +310,11 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       return IsStreamOpenSafe(_comPort.BaseStream);
     }
     bool anyOk = false;
+    var sentProtocols = new HashSet<(bool MavV2, bool Signing)>();
     foreach (var mav in mavs) {
+      if (!sentProtocols.Add((mav.mavlinkv2, mav.signing))) {
+        continue;
+      }
       try {
         _comPort.sendPacket(
             new MAVLink.mavlink_heartbeat_t {
@@ -286,6 +328,27 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       }
     }
     return anyOk;
+  }
+
+  private void RefreshVehicles() {
+    try {
+      var mavs = _comPort.MAVlist.ToArray();
+      _syncingVehicles = true;
+      try {
+        Vehicles.Clear();
+        foreach (var m in mavs) {
+          string label = $"MAV {m.sysid}:{m.compid} ({m.aptype})";
+          Vehicles.Add(new VehicleOption(m.sysid, m.compid, label));
+        }
+        HasMultipleVehicles = Vehicles.Count > 1;
+        SelectedVehicle = Vehicles.FirstOrDefault(
+            v => v.SysId == _comPort.sysidcurrent && v.CompId == _comPort.compidcurrent)
+            ?? Vehicles.FirstOrDefault();
+      } finally {
+        _syncingVehicles = false;
+      }
+    } catch {
+    }
   }
 
   private void HandleLinkLost(long generation) {
@@ -303,32 +366,67 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       IsConnected = false;
       ConnectText = "CONNECT";
       Status = "Connection lost.";
+      Vehicles.Clear();
+      HasMultipleVehicles = false;
+      SelectedVehicle = null;
       AppState.RaiseConnectionChanged();
     });
   }
 
-  private void OnProgress(int percent, string status) =>
-      Dispatcher.UIThread.Post(() => {
-        Progress = percent;
-        if (!string.IsNullOrEmpty(status)) {
-          Status = status;
-        }
-        _connectDialog?.Set(percent < 0 ? 0 : percent, status);
-      });
+  private void OnProgress(int percent, string status) {
+    Volatile.Write(ref _lastProgressPct, percent);
+    if (!string.IsNullOrEmpty(status)) {
+      Volatile.Write(ref _lastProgressStatus, status);
+    }
+    if (Interlocked.Exchange(ref _progressFlushPending, 1) != 0) {
+      return;
+    }
+    Dispatcher.UIThread.Post(() => {
+      Interlocked.Exchange(ref _progressFlushPending, 0);
+      if (_disposed) {
+        return;
+      }
+      int pct = Volatile.Read(ref _lastProgressPct);
+      string st = Volatile.Read(ref _lastProgressStatus);
+      Progress = pct;
+      if (!string.IsNullOrEmpty(st)) {
+        Status = st;
+      }
+      _connectDialog?.Set(pct < 0 ? 0 : pct, st);
+    });
+  }
 
   [RelayCommand]
   private void RefreshPorts() {
+    ApplyPortList(Services.SerialPortDiscovery.GetPorts());
+  }
+
+  private async Task RefreshPortsAsync() {
+    try {
+      var discovered = await Task.Run(Services.SerialPortDiscovery.GetPorts).ConfigureAwait(false);
+      Dispatcher.UIThread.Post(() => {
+        if (!_disposed) {
+          ApplyPortList(discovered);
+        }
+      });
+    } catch {
+    }
+  }
+
+  private void ApplyPortList(string[] discovered) {
     var cur = SelectedPort;
     Ports.Clear();
     Ports.Add("AUTO");
-    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
+    foreach (var p in discovered) {
       Ports.Add(p);
     }
     foreach (var net in new[] { "TCP", "UDP", "UDPCl", "WS" }) {
       Ports.Add(net);
     }
 
-    SelectedPort = Ports.Contains(cur ?? "") ? cur : Ports.FirstOrDefault(p => p != "AUTO");
+    SelectedPort = !string.IsNullOrEmpty(cur) && Ports.Contains(cur)
+        ? cur
+        : Ports.FirstOrDefault(p => p != "AUTO");
   }
 
   internal static IEnumerable<string> DedupePorts(string[] names) =>
@@ -413,6 +511,9 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     IsConnected = false;
     ConnectText = "CONNECT";
     Status = "Disconnected.";
+    Vehicles.Clear();
+    HasMultipleVehicles = false;
+    SelectedVehicle = null;
     AppState.RaiseConnectionChanged();
     return true;
   }
@@ -478,6 +579,7 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       }
 
       _comPort.BaseStream = stream;
+      OpenLogs();
 
       // Start the background packet reader BEFORE Open() (matching upstream MainV2) so
       // getVersion(), DO_SEND_BANNER, and getParamListMavftp() receive packets during connect.
@@ -556,7 +658,7 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       IsConnected = connected;
       ConnectText = connected ? "DISCONNECT" : "CONNECT";
       if (connected) {
-        OpenLogs();
+        RefreshVehicles();
         Status = bgParams
             ? "Connected. Loading params in background…"
             : $"Connected. {_comPort.MAV.param.Count} params.";
@@ -725,22 +827,27 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
           };
           sp.Open();
           var deadline = DateTime.UtcNow.AddMilliseconds(1600);
+          var parser = new MAVLink.MavlinkParse();
+          using var rxStream = new MemoryStream();
           var buf = new byte[256];
           while (DateTime.UtcNow < deadline && !cts.IsCancellationRequested && sp.IsOpen) {
             if (sp.BytesToRead > 0) {
               int n = sp.Read(buf, 0, Math.Min(buf.Length, sp.BytesToRead));
-              for (int i = 0; i < n; i++) {
-                // MAVLink v1 (0xFE) or v2 (0xFD) start-of-frame marker.
-                if (buf[i] == 0xFE || buf[i] == 0xFD) {
-                  try {
-                    sp.Close();
-                  } catch {
-                  }
-                  if (foundTcs.TrySetResult(new SerialPort { PortName = portName, BaudRate = baud })) {
-                    cts.Cancel();
-                  }
-                  return;
+              rxStream.Write(buf, 0, n);
+              if (ContainsValidMavlinkFrame(rxStream.GetBuffer(), (int)rxStream.Length, parser)) {
+                try {
+                  sp.Close();
+                } catch {
                 }
+                if (foundTcs.TrySetResult(new SerialPort { PortName = portName, BaudRate = baud })) {
+                  cts.Cancel();
+                }
+                return;
+              }
+              if (rxStream.Length > 4096) {
+                var tail = rxStream.ToArray();
+                rxStream.SetLength(0);
+                rxStream.Write(tail, tail.Length - 512, 512);
               }
             } else {
               Thread.Sleep(40);
@@ -767,6 +874,27 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     } catch {
       return null;
     }
+  }
+
+  internal static bool ContainsValidMavlinkFrame(byte[] buffer, int length, MAVLink.MavlinkParse parser) {
+    for (int i = 0; i < length; i++) {
+      if (buffer[i] != 0xFE && buffer[i] != 0xFD) {
+        continue;
+      }
+      int remaining = length - i;
+      if (remaining < 8) {
+        break;
+      }
+      try {
+        using var ms = new MemoryStream(buffer, i, remaining, writable: false);
+        var pkt = parser.ReadPacket(ms);
+        if (pkt != null && pkt.Length >= 8) {
+          return true;
+        }
+      } catch {
+      }
+    }
+    return false;
   }
 
   private static string Setting(string key, string fallback) {

@@ -87,6 +87,13 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
     return ch is >= 1 and <= 16 ? ch : fallback;
   }
 
+  private bool IsReversed(int ch) {
+    if (Has($"RC{ch}_REVERSED")) {
+      return P($"RC{ch}_REVERSED") == 1;
+    }
+    return Has($"RC{ch}_REV") && P($"RC{ch}_REV") == -1;
+  }
+
   private void Setup() {
     var fw = _comPort.MAV.cs.firmware;
     IsPlane = fw == Firmwares.ArduPlane || fw == Firmwares.Ateryx;
@@ -99,10 +106,10 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
       _chYaw = SafeChannel("RCMAP_YAW", 4);
     }
 
-    RevRoll = P($"RC{_chRoll}_REVERSED") == 1;
-    RevPitch = P($"RC{_chPitch}_REVERSED") == 1;
-    RevThrottle = P($"RC{_chThro}_REVERSED") == 1;
-    RevYaw = P($"RC{_chYaw}_REVERSED") == 1;
+    RevRoll = IsReversed(_chRoll);
+    RevPitch = IsReversed(_chPitch);
+    RevThrottle = IsReversed(_chThro);
+    RevYaw = IsReversed(_chYaw);
 
     if (IsPlane) {
       ElevonMixing = P("ELEVON_MIXING") == 1;
@@ -111,28 +118,37 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
       ElevonCh2Rev = P("ELEVON_CH2_REV") == 1;
     }
 
-    try {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 2);
-    } catch { }
+    _ = AppState.RunMavCommandAsync(() => {
+      try {
+        _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 2);
+      } catch {
+      }
+    });
   }
 
   private bool Has(string name) => _comPort.MAV.param.ContainsKey(name);
   private double P(string name) => Has(name) ? _comPort.MAV.param[name].Value : double.NaN;
 
   private void Pump() {
-    var cs = _comPort.MAV.cs;
-    float[] vals = {
-      cs.ch1in, cs.ch2in, cs.ch3in, cs.ch4in, cs.ch5in, cs.ch6in, cs.ch7in, cs.ch8in,
-      cs.ch9in, cs.ch10in, cs.ch11in, cs.ch12in, cs.ch13in, cs.ch14in, cs.ch15in, cs.ch16in,
-    };
-    for (int i = 0; i < 16; i++) {
-      Channels[i].Value = (int)vals[i];
-      if (_calibrating && vals[i] > 800 && vals[i] < 2200) {
-        _min[i] = Math.Min(_min[i], vals[i]);
-        _max[i] = Math.Max(_max[i], vals[i]);
-        Channels[i].Min = (int)_min[i];
-        Channels[i].Max = (int)_max[i];
+    try {
+      var cs = _comPort.MAV?.cs;
+      if (cs == null) {
+        return;
       }
+      float[] vals = {
+        cs.ch1in, cs.ch2in, cs.ch3in, cs.ch4in, cs.ch5in, cs.ch6in, cs.ch7in, cs.ch8in,
+        cs.ch9in, cs.ch10in, cs.ch11in, cs.ch12in, cs.ch13in, cs.ch14in, cs.ch15in, cs.ch16in,
+      };
+      for (int i = 0; i < 16; i++) {
+        Channels[i].Value = double.IsFinite(vals[i]) ? (int)vals[i] : 0;
+        if (_calibrating && double.IsFinite(vals[i]) && vals[i] > 800 && vals[i] < 2200) {
+          _min[i] = Math.Min(_min[i], vals[i]);
+          _max[i] = Math.Max(_max[i], vals[i]);
+          Channels[i].Min = (int)_min[i];
+          Channels[i].Max = (int)_max[i];
+        }
+      }
+    } catch {
     }
   }
 
@@ -149,17 +165,22 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
     if (_startup || !IsConnected) {
       return;
     }
-    WriteParam($"RC{ch}_REVERSED", reversed ? 1 : 0);
+    if (Has($"RC{ch}_REVERSED")) {
+      WriteParam($"RC{ch}_REVERSED", reversed ? 1 : 0);
+    } else if (Has($"RC{ch}_REV")) {
+      WriteParam($"RC{ch}_REV", reversed ? -1 : 1);
+    }
   }
 
-  [Obsolete]
   private void WriteParam(string name, double value) {
     if (_startup || !IsConnected || !Has(name)) {
       return;
     }
-    _ = Task.Run(() => {
+    var sysid = (byte)_comPort.sysidcurrent;
+    var compid = (byte)_comPort.compidcurrent;
+    _ = AppState.RunMavCommandAsync(() => {
       try {
-        _comPort.setParam(name, value);
+        _comPort.setParam(sysid, compid, name, value);
       } catch {
       }
     });
@@ -196,14 +217,25 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
     }
 
     if (!_calibrating) {
+      bool safe = await Services.Dialogs.Confirm(
+          "Radio Calibration Safety Check",
+          "Ensure your transmitter is ON, receiver is bound, and ALL PROPELLERS / MOTOR POWER are disconnected. Start calibration?");
+      if (!safe) {
+        return;
+      }
       Status = "Move ALL sticks and switches to their extremes, then click Done.";
       for (int i = 0; i < 16; i++) {
         _min[i] = 3000;
         _max[i] = 0;
+        Channels[i].Min = 0;
+        Channels[i].Max = 0;
       }
-      try {
-        _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 10);
-      } catch { }
+      _ = AppState.RunMavCommandAsync(() => {
+        try {
+          _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 10);
+        } catch {
+        }
+      });
       _calibrating = true;
       CalibrateLabel = "Click when Done";
       return;
@@ -231,31 +263,42 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
       cs.ch1in, cs.ch2in, cs.ch3in, cs.ch4in, cs.ch5in, cs.ch6in, cs.ch7in, cs.ch8in,
       cs.ch9in, cs.ch10in, cs.ch11in, cs.ch12in, cs.ch13in, cs.ch14in, cs.ch15in, cs.ch16in,
     };
+    var summary = new System.Text.StringBuilder();
     int ok = 0;
     try {
-      for (int a = 0; a < 16; a++) {
-        _trim[a] = Math.Min(Math.Max(center[a], _min[a]), _max[a]);
-        bool valid = _min[a] < _max[a] && _min[a] != 0 && _max[a] != 0 &&
-                     _trim[a] <= _max[a] && _trim[a] >= _min[a] && _trim[a] != 0;
-        if (!valid) {
-          continue;
+      await AppState.RunMavCommandAsync(() => {
+        for (int a = 0; a < 16; a++) {
+          _trim[a] = Math.Min(Math.Max(center[a], _min[a]), _max[a]);
+          bool valid = _min[a] < _max[a] && _min[a] != 0 && _max[a] != 0 &&
+                       _trim[a] <= _max[a] && _trim[a] >= _min[a] && _trim[a] != 0;
+          if (!valid) {
+            continue;
+          }
+          int n = a + 1;
+          float mn = _min[a], mx = _max[a], tr = _trim[a];
+          if (_comPort.setParam($"RC{n}_MIN", mn, true)) {
+            ok++;
+          }
+          _comPort.setParam($"RC{n}_MAX", mx, true);
+          _comPort.setParam($"RC{n}_TRIM", tr, true);
+          summary.AppendLine($"CH{n}: {mn:0} | {mx:0} (trim {tr:0})");
         }
-        int n = a + 1;
-        float mn = _min[a], mx = _max[a], tr = _trim[a];
-        if (await Task.Run(() => _comPort.setParam($"RC{n}_MIN", mn, true))) {
-          ok++;
-        }
-        await Task.Run(() => _comPort.setParam($"RC{n}_MAX", mx, true));
-        await Task.Run(() => _comPort.setParam($"RC{n}_TRIM", tr, true));
-      }
+      });
       Status = $"Calibration written ({ok} channels). Normal values ~1100 | 1900.";
+      if (summary.Length > 0) {
+        await Services.Dialogs.Alert("Radio Calibration Complete",
+            "Recorded Min | Max values (normal ~1100 | 1900):\n\n" + summary);
+      }
     } catch (Exception ex) {
       Status = $"Calibration write error ({ok} written): {ex.Message}";
     }
 
-    try {
-      _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 2);
-    } catch { }
+    _ = AppState.RunMavCommandAsync(() => {
+      try {
+        _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 2);
+      } catch {
+      }
+    });
   }
 
   public void Dispose() => _timer.Stop();

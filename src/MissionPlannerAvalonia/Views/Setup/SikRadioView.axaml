@@ -68,7 +68,7 @@
 
     <TabControl Grid.Row="4">
       <TabItem Header="Settings">
-        <Grid RowDefinitions="Auto,*,Auto,140" ColumnDefinitions="*">
+        <Grid RowDefinitions="Auto,*,Auto" ColumnDefinitions="*">
           <Grid Grid.Row="0" ColumnDefinitions="2*,0.5*,*,*" Margin="0,4,0,4">
             <TextBlock Grid.Column="0" Classes="fieldlbl" Text="Setting" FontWeight="Bold" />
             <TextBlock Grid.Column="1" Classes="fieldlbl" Text="Sn" FontWeight="Bold" />
@@ -134,19 +134,6 @@
               VerticalAlignment="Center"
             />
           </WrapPanel>
-
-          <Border Grid.Row="3" Background="Black" BorderBrush="{DynamicResource MpBg}" BorderThickness="1" Margin="0,4,0,0">
-            <ScrollViewer>
-              <TextBlock
-                Text="{Binding Log}"
-                Foreground="{DynamicResource MpAccentBrush}"
-                FontFamily="Consolas,Menlo,monospace"
-                FontSize="12"
-                Padding="8"
-                TextWrapping="Wrap"
-              />
-            </ScrollViewer>
-          </Border>
         </Grid>
       </TabItem>
 

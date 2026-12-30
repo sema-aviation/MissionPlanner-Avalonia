@@ -8,7 +8,8 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigScriptReplViewModel : ViewModelBase {
+public partial class ConfigScriptReplViewModel : ViewModelBase, IDisposable {
+  private const int _maxBufferChars = 65536;
   private readonly StringBuilder _buffer = new();
   private readonly LuaScriptHost _host = new();
 
@@ -78,6 +79,14 @@ public partial class ConfigScriptReplViewModel : ViewModelBase {
   private void AppendLine(string text) {
     _buffer.Append(text);
     _buffer.Append(Environment.NewLine);
+    if (_buffer.Length > _maxBufferChars) {
+      _buffer.Remove(0, _buffer.Length - _maxBufferChars);
+    }
     Output = _buffer.ToString();
+  }
+
+  public void Dispose() {
+    _host.Output -= OnHostOutput;
+    _host.Abort();
   }
 }

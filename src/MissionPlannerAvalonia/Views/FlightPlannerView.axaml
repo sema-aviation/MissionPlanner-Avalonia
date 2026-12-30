@@ -170,7 +170,7 @@
             SelectedItem="{Binding MapType}"
             SelectionChanged="OnMapTypeChanged"
           />
-          <TextBlock Text="Status: ready" Foreground="#BBBBBB" FontSize="11" />
+          <TextBlock Text="{Binding Status}" Foreground="#BBBBBB" FontSize="11" TextWrapping="Wrap" />
           <Button Content="Inject Custom Map" HorizontalAlignment="Stretch" Click="OnInjectCustomMap" />
           <Button Content="Survey (Grid)" HorizontalAlignment="Stretch" Click="OnSurveyGrid" />
           <Separator />

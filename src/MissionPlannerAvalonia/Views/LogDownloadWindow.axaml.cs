@@ -7,7 +7,9 @@ namespace MissionPlannerAvalonia.Views;
 public partial class LogDownloadWindow : Window {
   public LogDownloadWindow() {
     AvaloniaXamlLoader.Load(this);
-    DataContext = new LogDownloadViewModel();
+    var vm = new LogDownloadViewModel();
+    DataContext = vm;
+    Closed += (_, _) => vm.Dispose();
   }
 
   public static void OpenWindow() {

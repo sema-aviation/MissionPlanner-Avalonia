@@ -53,14 +53,28 @@ public partial class GeoRefViewModel : ViewModelBase {
 
   public ObservableCollection<GeoTagResult> Results { get; } = new();
 
+  private const int _maxLogChars = 64_000;
+  private StringBuilder? _logBuf;
+
   private string GpsMsg => UseGps2 ? "GPS2" : "GPS";
 
   private void Append(string text) {
     var line = text.EndsWith("\n") ? text : text + "\n";
+    if (_logBuf != null) {
+      _logBuf.Append(line);
+      if (_logBuf.Length > _maxLogChars) {
+        _logBuf.Remove(0, _logBuf.Length - _maxLogChars);
+      }
+      return;
+    }
+    void Do() {
+      var next = OutputLog + line;
+      OutputLog = next.Length > _maxLogChars ? next[^_maxLogChars..] : next;
+    }
     if (Dispatcher.UIThread.CheckAccess()) {
-      OutputLog += line;
+      Do();
     } else {
-      Dispatcher.UIThread.Post(() => OutputLog += line);
+      Dispatcher.UIThread.Post(Do);
     }
   }
 
@@ -78,9 +92,12 @@ public partial class GeoRefViewModel : ViewModelBase {
     OutputLog = "";
     Status = "Geo tagging…";
     var results = new List<GeoTagResult>();
+    var buf = new StringBuilder();
+    _logBuf = buf;
 
     try {
       await Task.Run(() => {
+        _photoTimeCache.Clear();
         var pics = UseCamMessages ? DoWorkCam() : DoWorkGpsOffset();
         if (pics.Count == 0) {
           Append("No valid matches. Aborting.");
@@ -103,15 +120,18 @@ public partial class GeoRefViewModel : ViewModelBase {
                "read-only). Wrote location.txt + location.kml instead.");
       });
 
+      OutputLog = buf.ToString();
       Results.Clear();
       foreach (var r in results) {
         Results.Add(r);
       }
       Status = $"Geo tagging done — {results.Count} photos matched. Reports under 'geotagged'.";
     } catch (Exception ex) {
-      Append("Error: " + ex);
+      buf.AppendLine("Error: " + ex);
+      OutputLog = buf.Length > _maxLogChars ? buf.ToString(buf.Length - _maxLogChars, _maxLogChars) : buf.ToString();
       Status = "Geo tagging failed: " + ex.Message;
     } finally {
+      _logBuf = null;
       Busy = false;
     }
   }
@@ -402,7 +422,7 @@ public partial class GeoRefViewModel : ViewModelBase {
   }
 
   private static DateTime GetTimeFromGps(int week, int milliseconds) {
-    const int leapSeconds = 17;
+    const int leapSeconds = 18;
     var datum = new DateTime(1980, 1, 6, 0, 0, 0, DateTimeKind.Utc);
     return datum.AddDays(week * 7).AddMilliseconds(milliseconds).AddSeconds(-leapSeconds);
   }

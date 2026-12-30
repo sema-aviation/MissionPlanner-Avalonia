@@ -46,7 +46,13 @@ public partial class ConfigADSBViewModel : ParamPageBase {
   }
 
   private void Setup() {
-    foreach (var key in comPort.MAV.param.Keys.ToList()
+    List<string> keys;
+    try {
+      keys = comPort.MAV.param.Keys.ToList();
+    } catch {
+      keys = new List<string>();
+    }
+    foreach (var key in keys
                  .Where(k => k.StartsWith("ADSB_", StringComparison.OrdinalIgnoreCase) ||
                              k.StartsWith("AVD_", StringComparison.OrdinalIgnoreCase))
                  .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)) {
@@ -76,7 +82,7 @@ public partial class ConfigADSBViewModel : ParamPageBase {
     }
     try {
       var flid = new MAVLink.mavlink_uavionix_adsb_out_cfg_flightid_t(FlightId.MakeBytesSize(9));
-      await Task.Run(() => {
+      await AppState.RunMavCommandAsync(() => {
         comPort.sendPacket(flid, comPort.sysidcurrent, comPort.compidcurrent);
         System.Threading.Thread.Sleep(200);
         comPort.sendPacket(flid, comPort.sysidcurrent, comPort.compidcurrent);
@@ -100,7 +106,7 @@ public partial class ConfigADSBViewModel : ParamPageBase {
     try {
       var acreg = new MAVLink.mavlink_uavionix_adsb_out_cfg_registration_t(
           AircraftRegistration.MakeBytesSize(9));
-      await Task.Run(() => {
+      await AppState.RunMavCommandAsync(() => {
         comPort.sendPacket(acreg, comPort.sysidcurrent, comPort.compidcurrent);
         System.Threading.Thread.Sleep(200);
         comPort.sendPacket(acreg, comPort.sysidcurrent, comPort.compidcurrent);
@@ -116,7 +122,6 @@ public partial class ConfigADSBViewModel : ParamPageBase {
   }
 
   [RelayCommand]
-  [Obsolete]
   private async Task Write() {
     if (comPort.BaseStream?.IsOpen != true) {
       Status = "offline";
@@ -128,6 +133,8 @@ public partial class ConfigADSBViewModel : ParamPageBase {
         .ToList();
 
     bool error = false;
+    var sysid = (byte)comPort.sysidcurrent;
+    var compid = (byte)comPort.compidcurrent;
     foreach (var f in ordered) {
       if (!f.Exists) {
         continue;
@@ -135,7 +142,7 @@ public partial class ConfigADSBViewModel : ParamPageBase {
       try {
         var name = f.Name;
         var value = f.Value;
-        if (!await Task.Run(() => comPort.setParam(name, value))) {
+        if (!await AppState.RunMavCommandAsync(() => comPort.setParam(sysid, compid, name, value))) {
           error = true;
         }
       } catch {

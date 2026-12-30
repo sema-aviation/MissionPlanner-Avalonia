@@ -107,8 +107,14 @@
               <DataTemplate x:DataType="cv:FailsafeChannel">
                 <Grid ColumnDefinitions="40,*,*" Margin="0,2" ColumnSpacing="6">
                   <TextBlock Grid.Column="0" Text="{Binding Number, StringFormat='RC{0}'}" Classes="fieldlbl" VerticalAlignment="Center" />
-                  <ProgressBar Grid.Column="1" Minimum="800" Maximum="2200" Value="{Binding In}" Foreground="{Binding InBrush}" Height="14" />
-                  <ProgressBar Grid.Column="2" Minimum="800" Maximum="2200" Value="{Binding Out}" Foreground="{Binding OutBrush}" Height="14" />
+                  <Grid Grid.Column="1">
+                    <ProgressBar Minimum="800" Maximum="2200" Value="{Binding In}" Foreground="{Binding InBrush}" Height="16" />
+                    <TextBlock Text="{Binding In, StringFormat='0'}" FontSize="10" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Grid>
+                  <Grid Grid.Column="2">
+                    <ProgressBar Minimum="800" Maximum="2200" Value="{Binding Out}" Foreground="{Binding OutBrush}" Height="16" />
+                    <TextBlock Text="{Binding Out, StringFormat='0'}" FontSize="10" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Grid>
                 </Grid>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

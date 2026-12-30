@@ -21,7 +21,7 @@
       BorderThickness="1"
       CornerRadius="2"
     >
-      <ScrollViewer>
+      <ScrollViewer x:Name="OutputScroll">
         <TextBox
           Text="{Binding Output}"
           IsReadOnly="True"

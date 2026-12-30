@@ -7,8 +7,23 @@ public class SetupViewModel : BackstageViewModel {
   private static bool IsCopter() =>
       AppState.comPort.MAV.cs.firmware == MissionPlanner.ArduPilot.Firmwares.ArduCopter2;
 
+  private static bool IsCopter35Plus() {
+    var ver = AppState.comPort.MAV.cs.version;
+    return ver == null || ver.Major == 0 || ver >= new System.Version(3, 5);
+  }
+
+  private static bool HasParam(string name) {
+    try {
+      return AppState.comPort.MAV.param.ContainsKey(name);
+    } catch {
+      return false;
+    }
+  }
+
   private static bool IsHeli() =>
-      IsCopter() && AppState.comPort.MAV.param.ContainsKey("H_SWASH_TYPE");
+      AppState.IsConnected
+      && (AppState.comPort.MAV.aptype == MAVLink.MAV_TYPE.HELICOPTER
+          || (IsCopter() && (HasParam("H_SW_TYPE") || HasParam("H_SWASH_TYPE"))));
 
   public SetupViewModel(ConfigParamLoadingViewModel? sharedParamLoading = null)
       : base(persistKey: "setup_lastpage", sharedParamLoading: sharedParamLoading) {
@@ -28,13 +43,15 @@ public class SetupViewModel : BackstageViewModel {
         visibleWhen: IsHeli);
 
     Add("Frame Type", () => new ConfigFrameClassTypeViewModel(), sub: true, requiresConnection: true,
-        visibleWhen: IsCopter);
+        visibleWhen: () => HasParam("FRAME_CLASS") || (IsCopter() && IsCopter35Plus()));
     Add("Frame Type (Legacy)", () => new ConfigFrameTypeViewModel(), sub: true, requiresConnection: true,
-        visibleWhen: IsCopter);
+        visibleWhen: () => IsCopter() && !IsCopter35Plus() && !HasParam("FRAME_CLASS"));
     Add("Accel Calibration", () => new ConfigAccelCalibrationViewModel(), sub: true, requiresConnection: true);
-    Add("Compass", () => new ConfigCompassViewModel(), sub: true, requiresConnection: true);
+    Add("Compass", () => new ConfigCompassViewModel(), sub: true, requiresConnection: true,
+        visibleWhen: () => HasParam("COMPASS_PRIO1_ID") || !HasParam("COMPASS_OFS_X"));
 
-    Add("Compass (Legacy)", () => new ConfigCompassLegacyViewModel(), sub: true, requiresConnection: true);
+    Add("Compass (Legacy)", () => new ConfigCompassLegacyViewModel(), sub: true, requiresConnection: true,
+        visibleWhen: () => !HasParam("COMPASS_PRIO1_ID") && HasParam("COMPASS_OFS_X"));
     Add("Radio Calibration", () => new ConfigRadioInputViewModel(), sub: true, requiresConnection: true);
     Add("Servo Output", () => new ConfigRadioOutputViewModel(), sub: true, requiresConnection: true);
     Add("Serial Ports", () => new ConfigSerialViewModel(), sub: true, requiresConnection: true);
@@ -82,6 +99,6 @@ public class SetupViewModel : BackstageViewModel {
     Add("Terminal", () => new ConfigTerminalViewModel(), sub: true);
     Add("Script REPL", () => new ConfigScriptReplViewModel(), sub: true);
 
-    SelectFirst();
+    RefreshVisibility();
   }
 }

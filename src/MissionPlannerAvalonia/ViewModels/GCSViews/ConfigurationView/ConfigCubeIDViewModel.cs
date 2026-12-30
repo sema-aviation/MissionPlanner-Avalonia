@@ -9,7 +9,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigCubeIDViewModel : ViewModelBase {
+public partial class ConfigCubeIDViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private const string _url =
       "https://firmware.cubepilot.org/UAVCAN/com.cubepilot.cubeid/1.0/serial_fw_update.bin";
@@ -49,12 +49,23 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
     Activate();
   }
 
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() => _cancel = true;
+
+  public void Dispose() => _cancel = true;
+
   public void Activate() {
     if (_comPort.compidcurrent != (int)MAVLink.MAV_COMPONENT.MAV_COMP_ID_ODID_TXRX_1) {
-      if (_comPort.MAVlist.Contains(1, 1)) {
+      bool hasPrimary = false;
+      try {
+        hasPrimary = _comPort.MAVlist.Contains(1, 1);
+      } catch {
+      }
+      if (hasPrimary) {
         ShowPassthrough = true;
-        SerialPass2 = new ParamField("SERIAL_PASS2", "combo");
-        SerialPassTimo = new ParamField("SERIAL_PASSTIMO");
+        SerialPass2 ??= new ParamField("SERIAL_PASS2", "combo");
+        SerialPassTimo ??= new ParamField("SERIAL_PASSTIMO");
       }
       CanUpload = false;
       Status = "Select the ODID/CubeID node from the component dropdown (top-right) to enable upload.";
@@ -82,7 +93,7 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
 
   [Obsolete]
   private void Start(string path) {
-    if (IsBusy) {
+    if (IsBusy || !CanUpload) {
       return;
     }
     _done = false;
@@ -114,17 +125,25 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
 
   [Obsolete]
   private void Worker() {
+    string? tempFile = null;
+    int? subid = null;
     try {
-      if (_file == string.Empty) {
-        _file = Path.GetTempFileName();
-        if (!Download.getFilefromNet(_url, _file)) {
+      string fwPath = _file;
+      if (string.IsNullOrEmpty(fwPath)) {
+        tempFile = Path.GetTempFileName();
+        fwPath = tempFile;
+        if (!Download.getFilefromNet(_url, fwPath)) {
           Report(0, "Bad Download");
           return;
         }
       }
 
-      var firmwareData = File.ReadAllBytes(_file);
+      var firmwareData = File.ReadAllBytes(fwPath);
       var firmwareSize = (uint)firmwareData.Length;
+      if (firmwareSize == 0) {
+        Report(0, "Firmware file is empty.");
+        return;
+      }
       var crc32 = Crc32Update(0, firmwareData);
 
       var seenResp = false;
@@ -133,15 +152,15 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
         _comPort.BaseStream.BaudRate = 57600;
       }
 
-      var subid = _comPort.SubscribeToPacketType(
+      subid = _comPort.SubscribeToPacketType(
           MAVLink.MAVLINK_MSG_ID.CUBEPILOT_FIRMWARE_UPDATE_RESP, msg => {
             seenResp = true;
             var resp = (MAVLink.mavlink_cubepilot_firmware_update_resp_t)msg.data;
 
             _offset = resp.offset;
-            _progress = resp.offset / (double)firmwareSize;
+            _progress = Math.Clamp(resp.offset / (double)firmwareSize, 0.0, 1.0);
 
-            if (resp.offset > firmwareSize) {
+            if (resp.offset >= firmwareSize) {
               _done = true;
               return true;
             }
@@ -171,7 +190,7 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
           continue;
         }
 
-        if (_offset > firmwareSize) {
+        if (_offset >= firmwareSize) {
           _done = true;
           continue;
         }
@@ -187,11 +206,22 @@ public partial class ConfigCubeIDViewModel : ViewModelBase {
             _comPort.sysidcurrent, _comPort.compidcurrent);
       }
 
-      _comPort.UnSubscribeToPacketType(subid);
       Report(_cancel ? ProgressPercent : 100, _cancel ? "Cancelled" : "Update complete.");
     } catch (Exception ex) {
       Report(0, "Error: " + ex.Message);
     } finally {
+      if (subid.HasValue) {
+        try {
+          _comPort.UnSubscribeToPacketType(subid.Value);
+        } catch {
+        }
+      }
+      if (tempFile != null) {
+        try {
+          File.Delete(tempFile);
+        } catch {
+        }
+      }
       Dispatcher.UIThread.Post(() => IsBusy = false);
     }
   }

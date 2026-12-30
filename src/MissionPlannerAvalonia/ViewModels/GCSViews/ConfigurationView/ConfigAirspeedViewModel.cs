@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -35,7 +36,12 @@ public partial class ConfigAirspeedViewModel : ParamPageBase, IBackstageLifecycl
     Setup();
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-    _timer.Tick += (_, _) => Tick();
+    _timer.Tick += (_, _) => {
+      try {
+        Tick();
+      } catch {
+      }
+    };
   }
 
   public void OnActivated() {
@@ -77,7 +83,8 @@ public partial class ConfigAirspeedViewModel : ParamPageBase, IBackstageLifecycl
   }
 
   private void Tick() {
-    Airspeed = comPort.MAV.cs.airspeed.ToString("0.0");
+    float spd = comPort.MAV.cs.airspeed;
+    Airspeed = float.IsFinite(spd) ? spd.ToString("0.0", CultureInfo.InvariantCulture) : "0.0";
   }
 
   [RelayCommand]
@@ -94,7 +101,7 @@ public partial class ConfigAirspeedViewModel : ParamPageBase, IBackstageLifecycl
 
     try {
       CalStatus = "Calibrating…";
-      bool ok = await Task.Run(() => comPort.doCommand(
+      bool ok = await AppState.RunMavCommandAsync(() => comPort.doCommand(
           (byte)comPort.sysidcurrent,
           (byte)comPort.compidcurrent,
           MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,

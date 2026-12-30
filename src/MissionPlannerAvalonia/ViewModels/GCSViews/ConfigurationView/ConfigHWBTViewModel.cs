@@ -13,7 +13,9 @@ using MissionPlanner.Comms;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigHWBTViewModel : ViewModelBase {
+public partial class ConfigHWBTViewModel : ViewModelBase, IDisposable {
+  private readonly object _logLock = new();
+  private CancellationTokenSource? _cts;
   private static readonly Dictionary<int, int> _baudmap = new Dictionary<int, int>
   {
         { 57600, 7 },
@@ -71,8 +73,12 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
   }
 
   private void Append(string line) {
-    _log.AppendLine(line);
-    Dispatcher.UIThread.Post(() => Output = _log.ToString());
+    string snapshot;
+    lock (_logLock) {
+      _log.AppendLine(line);
+      snapshot = _log.ToString();
+    }
+    Dispatcher.UIThread.Post(() => Output = snapshot);
   }
 
   [RelayCommand]
@@ -88,14 +94,23 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
       return;
     }
 
-    if (!int.TryParse(SelectedBaud, out var baudKey) || !_baudmap.ContainsKey(baudKey)) {
+    if (!int.TryParse(SelectedBaud, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out var baudKey)
+        || !_baudmap.ContainsKey(baudKey)) {
       Append("Invalid baud rate.");
       return;
     }
 
-    _log.Clear();
+    lock (_logLock) {
+      _log.Clear();
+    }
     Output = "";
     IsBusy = true;
+
+    _cts?.Cancel();
+    _cts?.Dispose();
+    _cts = new CancellationTokenSource();
+    var ct = _cts.Token;
 
     var name = Name;
     var pin = Pin;
@@ -114,19 +129,24 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
             "AT+RESET",
         };
 
-    var pass = await Task.Run(() => RunSequence(portName, commands));
+    var pass = await Task.Run(() => RunSequence(portName, commands, ct));
 
     IsBusy = false;
 
-    if (!pass) {
-      Append("Error setting parameter — no device responded.");
-    } else {
-      Append("Programmed OK.");
+    if (!ct.IsCancellationRequested) {
+      if (!pass) {
+        Append("Error setting parameter — no device responded.");
+      } else {
+        Append("Programmed OK.");
+      }
     }
   }
 
-  private bool RunSequence(string portName, string[] commands) {
+  private bool RunSequence(string portName, string[] commands, CancellationToken ct) {
     foreach (var baud in _baudmap) {
+      if (ct.IsCancellationRequested) {
+        return false;
+      }
       Append("Try baud " + baud.Key);
       try {
         using var port = new SerialPort(portName, baud.Key);
@@ -138,12 +158,13 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
         }
 
         port.Write("AT");
-
-        Thread.Sleep(1100);
-
+        if (ct.WaitHandle.WaitOne(1100)) {
+          return false;
+        }
         port.Write("\r\n");
-
-        Thread.Sleep(200);
+        if (ct.WaitHandle.WaitOne(200)) {
+          return false;
+        }
 
         var isok = port.ReadExisting();
 
@@ -151,9 +172,14 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
           Append("Valid Answer");
 
           foreach (var cmd in commands) {
+            if (ct.IsCancellationRequested) {
+              return false;
+            }
             Append("Sending " + cmd);
             port.Write(cmd);
-            Thread.Sleep(1000);
+            if (ct.WaitHandle.WaitOne(1000)) {
+              return false;
+            }
             Append("Resp " + port.ReadExisting());
           }
 
@@ -161,7 +187,9 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
         }
 
         Append("No Answer");
-        Thread.Sleep(1100);
+        if (ct.WaitHandle.WaitOne(1100)) {
+          return false;
+        }
       } catch (Exception) {
         Append("Invalid port");
         return false;
@@ -169,5 +197,14 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
     }
 
     return false;
+  }
+
+  public void Dispose() {
+    try {
+      _cts?.Cancel();
+      _cts?.Dispose();
+    } catch {
+    }
+    _cts = null;
   }
 }

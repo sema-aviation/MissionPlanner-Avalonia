@@ -63,10 +63,13 @@ public partial class ConfigUserDefinedViewModel : ViewModelBase {
 
   [RelayCommand]
   private async Task Refresh() {
-    if (IsConnected) {
-      await Task.Run(() => _comPort.getParamList());
-    }
+    try {
+      if (IsConnected) {
+        await AppState.RunMavCommandAsync(() => _comPort.getParamList());
+      }
 
-    LoadOptions();
+      LoadOptions();
+    } catch {
+    }
   }
 }

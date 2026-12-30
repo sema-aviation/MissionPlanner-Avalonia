@@ -36,8 +36,9 @@ public partial class FirmwareTile : ObservableObject {
   private bool _available;
 }
 
-public partial class InstallFirmwareViewModel : ViewModelBase {
+public partial class InstallFirmwareViewModel : ViewModelBase, IBackstageLifecycle {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
+  private bool _manifestLoaded;
 
   private APFirmware.RELEASE_TYPES _releaseType = APFirmware.RELEASE_TYPES.OFFICIAL;
 
@@ -75,9 +76,17 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     Tiles.Add(new FirmwareTile("heli", "Heli", "HELICOPTER", "fa-solid fa-helicopter"));
     Tiles.Add(new FirmwareTile("sub", "Sub", "SUBMARINE", "fa-solid fa-ship"));
     Tiles.Add(new FirmwareTile("tracker", "AntennaTracker", "ANTENNA_TRACKER", "fa-solid fa-satellite-dish"));
-
-    _ = RefreshTiles();
   }
+
+  public void OnActivated() {
+    BootloaderUpdateCommand.NotifyCanExecuteChanged();
+    if (!_manifestLoaded && !Busy) {
+      _manifestLoaded = true;
+      _ = RefreshTiles();
+    }
+  }
+
+  public void OnDeactivated() { }
 
   private bool NotBusy => !Busy;
 
@@ -127,6 +136,17 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     if (tile == null) {
       return;
     }
+    if (AppState.IsConnected) {
+      await Services.Dialogs.Alert("Install Firmware",
+          "Disconnect from the vehicle before flashing firmware.");
+      return;
+    }
+    bool confirm = await Services.Dialogs.Confirm(
+        "Install Firmware",
+        $"Flash {tile.DisplayName} ({_releaseType}) firmware? Ensure all propellers are removed.");
+    if (!confirm) {
+      return;
+    }
 
     Busy = true;
     Progress = 0;
@@ -170,6 +190,17 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
   public async Task FlashCustomFirmwareAsync(string path) {
     if (Busy) {
+      return;
+    }
+    if (AppState.IsConnected) {
+      await Services.Dialogs.Alert("Install Firmware",
+          "Disconnect from the vehicle before flashing firmware.");
+      return;
+    }
+    bool confirm = await Services.Dialogs.Confirm(
+        "Flash Custom Firmware",
+        $"Flash '{Path.GetFileName(path)}' to the board? Ensure all propellers are removed.");
+    if (!confirm) {
       return;
     }
 
@@ -308,6 +339,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
           }
         }
       }
+      System.Threading.Thread.Sleep(50);
     }
 
     return null;
@@ -365,6 +397,12 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
             up.close();
             continue;
           }
+          if (up.fw_maxsize > 0 && fw.image_size > up.fw_maxsize) {
+            AppendLog($"{port}: firmware ({fw.image_size} B) exceeds board max ({up.fw_maxsize} B)");
+            SetStatus($"Firmware too large for board ({fw.image_size} > {up.fw_maxsize} bytes).");
+            up.close();
+            return;
+          }
 
           found = up;
           break;
@@ -378,6 +416,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
       }
 
       if (found == null) {
+        System.Threading.Thread.Sleep(50);
         continue;
       }
 
@@ -465,12 +504,15 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
             _comPort.BaseStream.Open();
           }
           _comPort.giveComport = true;
-          if (_comPort.getHeartBeat().Length > 0) {
-            _comPort.doReboot(true, false);
-            _comPort.Close();
-          } else {
-            _comPort.BaseStream.Close();
-            throw new Exception("No heartbeat found");
+          try {
+            if (_comPort.getHeartBeat().Length > 0) {
+              _comPort.doReboot(true, false);
+            } else {
+              throw new Exception("No heartbeat found");
+            }
+          } finally {
+            _comPort.giveComport = false;
+            _ = AppState.TransportRelease.Begin(_comPort);
           }
         });
         if (task.Wait(TimeSpan.FromSeconds(5))) {

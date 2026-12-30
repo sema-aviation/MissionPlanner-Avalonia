@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -22,43 +23,71 @@ public partial class ConfigSecureApView : UserControl {
   }
 
   private async void OnGenerateKey(object? sender, RoutedEventArgs e) {
-    var top = TopLevel.GetTopLevel(this);
-    if (top is null || DataContext is not ConfigSecureApViewModel vm) {
+    if (DataContext is not ConfigSecureApViewModel vm) {
       return;
     }
-    var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
-      Title = "Save private key",
-      DefaultExtension = "pem",
-      SuggestedFileName = "private_key.pem",
-      FileTypeChoices = new[] { new FilePickerFileType("PEM key") { Patterns = new[] { "*.pem" } } },
-    });
-    var path = file?.TryGetLocalPath();
-    if (path != null) {
-      vm.GenerateKey(path);
+    try {
+      var top = TopLevel.GetTopLevel(this);
+      if (top is null) {
+        return;
+      }
+      var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
+        Title = "Save private key",
+        DefaultExtension = "pem",
+        SuggestedFileName = "private_key.pem",
+        FileTypeChoices = new[] { new FilePickerFileType("PEM key") { Patterns = new[] { "*.pem" } } },
+      });
+      var path = file?.TryGetLocalPath();
+      if (path != null) {
+        await vm.GenerateKeyAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Log += $"Generate key failed: {ex.Message}\n";
     }
   }
 
   private async void OnLoadKey(object? sender, RoutedEventArgs e) {
-    var path = await PickFileAsync("Open private key",
-        new FilePickerFileType("Private key") { Patterns = new[] { "*.pem", "*.dat" } });
-    if (path != null && DataContext is ConfigSecureApViewModel vm) {
-      vm.LoadPrivateKey(path);
+    if (DataContext is not ConfigSecureApViewModel vm) {
+      return;
+    }
+    try {
+      var path = await PickFileAsync("Open private key",
+          new FilePickerFileType("Private key") { Patterns = new[] { "*.pem", "*.dat" } });
+      if (path != null) {
+        await vm.LoadPrivateKeyAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Log += $"Load key failed: {ex.Message}\n";
     }
   }
 
   private async void OnSignBootloader(object? sender, RoutedEventArgs e) {
-    var path = await PickFileAsync("Open bootloader",
-        new FilePickerFileType("Bootloader") { Patterns = new[] { "*.bin" } });
-    if (path != null && DataContext is ConfigSecureApViewModel vm) {
-      vm.SignBootloader(path);
+    if (DataContext is not ConfigSecureApViewModel vm) {
+      return;
+    }
+    try {
+      var path = await PickFileAsync("Open bootloader",
+          new FilePickerFileType("Bootloader") { Patterns = new[] { "*.bin" } });
+      if (path != null) {
+        await vm.SignBootloaderAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Log += $"Sign bootloader failed: {ex.Message}\n";
     }
   }
 
   private async void OnSignFirmware(object? sender, RoutedEventArgs e) {
-    var path = await PickFileAsync("Open firmware",
-        new FilePickerFileType("Firmware") { Patterns = new[] { "*.apj" } });
-    if (path != null && DataContext is ConfigSecureApViewModel vm) {
-      vm.SignFirmware(path);
+    if (DataContext is not ConfigSecureApViewModel vm) {
+      return;
+    }
+    try {
+      var path = await PickFileAsync("Open firmware",
+          new FilePickerFileType("Firmware") { Patterns = new[] { "*.apj" } });
+      if (path != null) {
+        await vm.SignFirmwareAsync(path);
+      }
+    } catch (Exception ex) {
+      vm.Log += $"Sign firmware failed: {ex.Message}\n";
     }
   }
 

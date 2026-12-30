@@ -120,6 +120,14 @@ public class HudControl : Control {
       AvaloniaProperty.Register<HudControl, bool>(nameof(Failsafe));
   public static readonly StyledProperty<bool> LinkLostProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(LinkLost));
+  public static readonly StyledProperty<string> HudMessageProperty =
+      AvaloniaProperty.Register<HudControl, string>(nameof(HudMessage), "");
+  public static readonly StyledProperty<double> EkfStatusProperty =
+      AvaloniaProperty.Register<HudControl, double>(nameof(EkfStatus));
+  public static readonly StyledProperty<double> VibeMaxProperty =
+      AvaloniaProperty.Register<HudControl, double>(nameof(VibeMax));
+  public static readonly StyledProperty<long> VibeClipTotalProperty =
+      AvaloniaProperty.Register<HudControl, long>(nameof(VibeClipTotal));
   public static readonly StyledProperty<bool> SafetyActiveProperty =
       AvaloniaProperty.Register<HudControl, bool>(nameof(SafetyActive));
   public static readonly StyledProperty<double> LinkQualityProperty =
@@ -309,6 +317,22 @@ public class HudControl : Control {
     get => GetValue(LinkLostProperty);
     set => SetValue(LinkLostProperty, value);
   }
+  public string HudMessage {
+    get => GetValue(HudMessageProperty);
+    set => SetValue(HudMessageProperty, value);
+  }
+  public double EkfStatus {
+    get => GetValue(EkfStatusProperty);
+    set => SetValue(EkfStatusProperty, value);
+  }
+  public double VibeMax {
+    get => GetValue(VibeMaxProperty);
+    set => SetValue(VibeMaxProperty, value);
+  }
+  public long VibeClipTotal {
+    get => GetValue(VibeClipTotalProperty);
+    set => SetValue(VibeClipTotalProperty, value);
+  }
   public bool SafetyActive {
     get => GetValue(SafetyActiveProperty);
     set => SetValue(SafetyActiveProperty, value);
@@ -404,13 +428,52 @@ public class HudControl : Control {
   private const int _maxTextCacheEntries = 512;
 
   private readonly DispatcherTimer _ease;
+  private readonly DispatcherTimer _blinkTimer;
+  private bool _blinkOn = true;
   private double _eRoll, _ePitch, _eYaw, _eAlt, _eAs, _eGs, _eVs;
   private bool _easeInit;
+  private double _rollArcCacheCx = double.NaN;
+  private double _rollArcCacheCy = double.NaN;
+  private double _rollArcCacheR = double.NaN;
+  private StreamGeometry? _rollArcGeo;
+  private double _rollPenCacheUnit = double.NaN;
+  private Pen? _rollRedPenNormal;
+  private Pen? _rollRedPenSteep;
+  private Rect _vsiCacheRect;
+  private StreamGeometry? _vsiBoxGeo;
 
   public HudControl() {
     _ease = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
     _ease.Tick += (_, _) => StepEase();
+    _blinkTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+    _blinkTimer.Tick += (_, _) => {
+      try {
+        if (!_attached || !IsEffectivelyVisible || !HasBlinkingAlert()) {
+          _blinkTimer.Stop();
+          _blinkOn = true;
+          return;
+        }
+        _blinkOn = !_blinkOn;
+        InvalidateVisual();
+      } catch {
+      }
+    };
     ApplyPlannerSettings();
+  }
+
+  private bool HasBlinkingAlert() =>
+      LinkLost || Failsafe || (BatteryRemaining > 0 && BatteryRemaining < 20);
+
+  private void UpdateBlinkTimer() {
+    if (_attached && IsEffectivelyVisible && HasBlinkingAlert()) {
+      if (!_blinkTimer.IsEnabled) {
+        _blinkOn = true;
+        _blinkTimer.Start();
+      }
+    } else if (_blinkTimer.IsEnabled) {
+      _blinkTimer.Stop();
+      _blinkOn = true;
+    }
   }
 
   protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) {
@@ -418,7 +481,10 @@ public class HudControl : Control {
     _attached = true;
     AppState.PlannerSettingChanged += OnPlannerSettingChanged;
     ApplyPlannerSettings();
-    _ease.Start();
+    if (IsEffectivelyVisible) {
+      _ease.Start();
+    }
+    UpdateBlinkTimer();
   }
 
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) {
@@ -426,6 +492,7 @@ public class HudControl : Control {
     _attached = false;
     AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
     _ease.Stop();
+    _blinkTimer.Stop();
   }
 
   private void OnPlannerSettingChanged(string key) {
@@ -464,41 +531,45 @@ public class HudControl : Control {
   private static double Finite(double v, double fallback = 0) => double.IsFinite(v) ? v : fallback;
 
   private void StepEase() {
-    if (!IsEffectivelyVisible) {
-      return;
-    }
-    double r = Finite(Roll);
-    double p = Finite(Pitch);
-    double y = Finite(Yaw);
-    double alt = Finite(Alt);
-    double air = Finite(AirSpeed);
-    double gs = Finite(GroundSpeed);
-    double vs = Finite(VerticalSpeed);
+    try {
+      if (!IsEffectivelyVisible) {
+        _ease.Stop();
+        return;
+      }
+      double r = Finite(Roll);
+      double p = Finite(Pitch);
+      double y = Finite(Yaw);
+      double alt = Finite(Alt);
+      double air = Finite(AirSpeed);
+      double gs = Finite(GroundSpeed);
+      double vs = Finite(VerticalSpeed);
 
-    if (!_easeInit) {
-      _eRoll = r;
-      _ePitch = p;
-      _eYaw = y;
-      _eAlt = alt;
-      _eAs = air;
-      _eGs = gs;
-      _eVs = vs;
-      _easeInit = true;
-      return;
-    }
-    const double k = 0.4;
-    bool moving = false;
-    moving |= Approach(ref _eRoll, r, k);
-    moving |= Approach(ref _ePitch, p, k);
-    moving |= ApproachAngle(ref _eYaw, y, k);
-    moving |= Approach(ref _eAlt, alt, k);
-    moving |= Approach(ref _eAs, air, k);
-    moving |= Approach(ref _eGs, gs, k);
-    moving |= Approach(ref _eVs, vs, k);
-    if (moving) {
-      InvalidateVisual();
-    } else {
-      _ease.Stop();
+      if (!_easeInit) {
+        _eRoll = r;
+        _ePitch = p;
+        _eYaw = y;
+        _eAlt = alt;
+        _eAs = air;
+        _eGs = gs;
+        _eVs = vs;
+        _easeInit = true;
+        return;
+      }
+      const double k = 0.4;
+      bool moving = false;
+      moving |= Approach(ref _eRoll, r, k);
+      moving |= Approach(ref _ePitch, p, k);
+      moving |= ApproachAngle(ref _eYaw, y, k);
+      moving |= Approach(ref _eAlt, alt, k);
+      moving |= Approach(ref _eAs, air, k);
+      moving |= Approach(ref _eGs, gs, k);
+      moving |= Approach(ref _eVs, vs, k);
+      if (moving) {
+        InvalidateVisual();
+      } else {
+        _ease.Stop();
+      }
+    } catch {
     }
   }
 
@@ -582,6 +653,10 @@ public class HudControl : Control {
         ThrottlePercentProperty,
         FailsafeProperty,
         LinkLostProperty,
+        HudMessageProperty,
+        EkfStatusProperty,
+        VibeMaxProperty,
+        VibeClipTotalProperty,
         SafetyActiveProperty,
         LinkQualityProperty,
         DisplayBattery2Property,
@@ -599,7 +674,15 @@ public class HudControl : Control {
     base.OnPropertyChanged(change);
     if (change.Property == ModeProperty) {
       _modeChanged = DateTime.Now;
-    } else if (_attached && !_ease.IsEnabled && (
+    } else if (change.Property == LinkLostProperty
+        || change.Property == FailsafeProperty
+        || change.Property == BatteryRemainingProperty
+        || change.Property == IsVisibleProperty) {
+      UpdateBlinkTimer();
+      if (_attached && IsEffectivelyVisible && !_ease.IsEnabled) {
+        _ease.Start();
+      }
+    } else if (_attached && IsEffectivelyVisible && !_ease.IsEnabled && (
         change.Property == RollProperty
         || change.Property == PitchProperty
         || change.Property == YawProperty
@@ -734,13 +817,14 @@ public class HudControl : Control {
 
       var modeBrush = _modeChanged.AddSeconds(2) > DateTime.Now ? Brushes.Red : _textBrush;
       DrawText(context, Mode, new Point(altRect.Left - 30, altRect.Bottom + 5), fontsize, modeBrush);
-      double newdist = WpDist;
-      string newdistunit = "m";
-      if (newdist >= 1000) {
+      double newdist = Finite(WpDist);
+      string distUnit = MissionPlanner.CurrentState.DistanceUnit ?? "m";
+      string newdistunit = distUnit;
+      if (distUnit == "m" && newdist >= 1000) {
         newdistunit = "k";
         newdist = Math.Round(newdist / 1000.0, 1);
       } else {
-        newdist = (int)newdist;
+        newdist = (int)Math.Round(newdist);
       }
       DrawText(context, $"{newdist}{newdistunit}>{WpNo}",
           new Point(altRect.Left - 30, altRect.Bottom + fontsize + 2 + 10), fontsize, _textBrush);
@@ -778,12 +862,18 @@ public class HudControl : Control {
       double gap = DisplayEkf && DisplayVibe ? 16 : 0;
       double startX = cx - (ekfW + gap + vibeW) / 2;
       if (DisplayEkf) {
-        DrawText(context, "EKF", new Point(startX, byline), fontsize, Brushes.White);
+        var ekfBrush = EkfStatus >= 0.8 ? Brushes.Red
+            : EkfStatus >= 0.5 ? Brushes.Orange
+            : Brushes.White;
+        DrawText(context, "EKF", new Point(startX, byline), fontsize, ekfBrush);
         _ekfRect = new Rect(startX, byline, ekfW, fontsize + 4);
       }
       if (DisplayVibe) {
         double vx = startX + ekfW + gap;
-        DrawText(context, "Vibe", new Point(vx, byline), fontsize, Brushes.White);
+        var vibeBrush = (VibeMax >= 60 || VibeClipTotal > 0) ? Brushes.Red
+            : VibeMax >= 30 ? Brushes.Orange
+            : Brushes.White;
+        DrawText(context, "Vibe", new Point(vx, byline), fontsize, vibeBrush);
         _vibeRect = new Rect(vx, byline, vibeW, fontsize + 4);
       }
     }
@@ -804,10 +894,21 @@ public class HudControl : Control {
       }
     }
 
+    if (!string.IsNullOrWhiteSpace(HudMessage)) {
+      var msgBrush = HudMessage.Contains("PreArm", StringComparison.OrdinalIgnoreCase)
+          || HudMessage.Contains("FAIL", StringComparison.OrdinalIgnoreCase)
+          || HudMessage.Contains("ERR", StringComparison.OrdinalIgnoreCase)
+          || HudMessage.Contains("Crash", StringComparison.OrdinalIgnoreCase)
+          || HudMessage.Contains("rejected", StringComparison.OrdinalIgnoreCase)
+          ? Brushes.Red
+          : Brushes.Yellow;
+      DrawTextCenter(context, HudMessage, cx, headH + 8, fontsize + 1, msgBrush);
+    }
+
     DrawTextCenter(context, Armed ? "ARMED" : "DISARMED", cx, h / 3.0, fontsize + 10, Brushes.Red);
 
     bool lowVoltage = BatteryRemaining > 0 && BatteryRemaining < 20;
-    bool blink = DateTime.UtcNow.Millisecond < 500;
+    bool blink = _blinkOn;
     double ay = h / 3.0 + fontsize + 14;
     if (SafetyActive) {
       DrawTextCenter(context, "SAFE", cx, ay, fontsize + 10, Brushes.Red);
@@ -952,21 +1053,33 @@ public class HudControl : Control {
             new Point(cx + (r - len) * Math.Cos(rad), cy + (r - len) * Math.Sin(rad)));
       }
 
-      var geo = new StreamGeometry();
-      using (var g = geo.Open()) {
-        double a0 = -150 * Math.PI / 180.0;
-        g.BeginFigure(new Point(cx + r * Math.Cos(a0), cy + r * Math.Sin(a0)), false);
-        for (int a = -60; a <= 60; a += 4) {
-          double rad = (a - 90) * Math.PI / 180.0;
-          g.LineTo(new Point(cx + r * Math.Cos(rad), cy + r * Math.Sin(rad)));
+      if (_rollArcGeo == null || Math.Abs(_rollArcCacheCx - cx) > 0.5
+          || Math.Abs(_rollArcCacheCy - cy) > 0.5 || Math.Abs(_rollArcCacheR - r) > 0.5) {
+        _rollArcCacheCx = cx;
+        _rollArcCacheCy = cy;
+        _rollArcCacheR = r;
+        var geo = new StreamGeometry();
+        using (var g = geo.Open()) {
+          double a0 = -150 * Math.PI / 180.0;
+          g.BeginFigure(new Point(cx + r * Math.Cos(a0), cy + r * Math.Sin(a0)), false);
+          for (int a = -60; a <= 60; a += 4) {
+            double rad = (a - 90) * Math.PI / 180.0;
+            g.LineTo(new Point(cx + r * Math.Cos(rad), cy + r * Math.Sin(rad)));
+          }
+          g.EndFigure(false);
         }
-        g.EndFigure(false);
+        _rollArcGeo = geo;
       }
-      ctx.DrawGeometry(null, _whitePen, geo);
+      ctx.DrawGeometry(null, _whitePen, _rollArcGeo);
     }
     double ph = unit * 0.026;
-    var pen = new Pen(Brushes.Red, Math.Max(2, unit * (Math.Abs(safeRoll) > 45 ? 0.008 : 0.005)),
-        lineCap: PenLineCap.Round);
+    if (_rollRedPenNormal == null || _rollRedPenSteep == null
+        || Math.Abs(_rollPenCacheUnit - unit) > 0.5) {
+      _rollPenCacheUnit = unit;
+      _rollRedPenNormal = new Pen(Brushes.Red, Math.Max(2, unit * 0.005), lineCap: PenLineCap.Round);
+      _rollRedPenSteep = new Pen(Brushes.Red, Math.Max(2, unit * 0.008), lineCap: PenLineCap.Round);
+    }
+    var pen = Math.Abs(safeRoll) > 45 ? _rollRedPenSteep : _rollRedPenNormal;
     ctx.DrawLine(pen, new Point(cx, cy - r), new Point(cx - ph * 0.7, cy - r + ph));
     ctx.DrawLine(pen, new Point(cx, cy - r), new Point(cx + ph * 0.7, cy - r + ph));
   }
@@ -1016,15 +1129,19 @@ public class HudControl : Control {
     vspeed = Finite(vspeed);
     double vw = altRect.Width / 4.0;
     double left = altRect.Left - vw;
-    var box = new StreamGeometry();
-    using (var g = box.Open()) {
-      g.BeginFigure(new Point(altRect.Left, altRect.Top), false);
-      g.LineTo(new Point(left, altRect.Top + vw));
-      g.LineTo(new Point(left, altRect.Bottom - vw));
-      g.LineTo(new Point(altRect.Left, altRect.Bottom));
-      g.EndFigure(false);
+    if (_vsiBoxGeo == null || _vsiCacheRect != altRect) {
+      _vsiCacheRect = altRect;
+      var box = new StreamGeometry();
+      using (var g = box.Open()) {
+        g.BeginFigure(new Point(altRect.Left, altRect.Top), false);
+        g.LineTo(new Point(left, altRect.Top + vw));
+        g.LineTo(new Point(left, altRect.Bottom - vw));
+        g.LineTo(new Point(altRect.Left, altRect.Bottom));
+        g.EndFigure(false);
+      }
+      _vsiBoxGeo = box;
     }
-    ctx.DrawGeometry(null, _whitePen, box);
+    ctx.DrawGeometry(null, _whitePen, _vsiBoxGeo);
     double mid = altRect.Center.Y;
     double scaled = Math.Clamp(vspeed / 12.0, -1, 1) * (altRect.Height / 2 - 4);
     var tri = new StreamGeometry();

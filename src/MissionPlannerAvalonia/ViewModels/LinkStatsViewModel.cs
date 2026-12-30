@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -20,7 +21,7 @@ public partial class LinkStatsViewModel : ViewModelBase, IDisposable {
   private readonly IDisposable? _lostSub;
   private readonly IDisposable? _recvSub;
 
-  private readonly DateTime _start = DateTime.Now;
+  private DateTime? _connectedSince;
 
   [ObservableProperty]
   private string _rxRate = "0 B/s";
@@ -51,7 +52,12 @@ public partial class LinkStatsViewModel : ViewModelBase, IDisposable {
     _recvSub = _mav.WhenPacketReceived.Subscribe(new ActionObserver(n => Interlocked.Add(ref _packetsReceived, n)));
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-    _timer.Tick += (_, _) => Tick();
+    _timer.Tick += (_, _) => {
+      try {
+        Tick();
+      } catch {
+      }
+    };
     _timer.Start();
     Tick();
   }
@@ -63,28 +69,36 @@ public partial class LinkStatsViewModel : ViewModelBase, IDisposable {
     RxRate = Format(rx);
     TxRate = Format(tx);
 
-    PacketCount = _mav.packetcount.ToString();
+    PacketCount = _mav.packetcount.ToString(CultureInfo.InvariantCulture);
 
     long lost = Interlocked.Read(ref _packetsLost);
     long recv = Interlocked.Read(ref _packetsReceived);
-    PacketsLostText = lost.ToString();
+    PacketsLostText = lost.ToString(CultureInfo.InvariantCulture);
 
     long total = lost + recv;
-    LinkQuality = total > 0 ? (100.0 * recv / total).ToString("0.0") + " %" : "—";
+    LinkQuality = total > 0
+        ? (100.0 * recv / total).ToString("0.0", CultureInfo.InvariantCulture) + " %"
+        : "—";
 
     bool connected = _mav.BaseStream?.IsOpen == true;
     Status = connected ? "Connected" : "Disconnected";
-    TimeConnected = (DateTime.Now - _start).ToString(@"hh\:mm\:ss");
+    if (connected) {
+      _connectedSince ??= DateTime.UtcNow;
+      TimeConnected = (DateTime.UtcNow - _connectedSince.Value).ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
+    } else {
+      _connectedSince = null;
+      TimeConnected = "00:00:00";
+    }
   }
 
   private static string Format(long bytesPerSec) {
     if (bytesPerSec >= 1024 * 1024) {
-      return (bytesPerSec / 1024.0 / 1024.0).ToString("0.0") + " MB/s";
+      return (bytesPerSec / 1024.0 / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB/s";
     }
     if (bytesPerSec >= 1024) {
-      return (bytesPerSec / 1024.0).ToString("0.0") + " KB/s";
+      return (bytesPerSec / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB/s";
     }
-    return bytesPerSec + " B/s";
+    return bytesPerSec.ToString(CultureInfo.InvariantCulture) + " B/s";
   }
 
   public void Dispose() {

@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using MissionPlanner.Utilities;
 using Org.BouncyCastle.Crypto;
@@ -9,6 +11,7 @@ using Org.BouncyCastle.OpenSsl;
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class ConfigSecureApViewModel : ViewModelBase {
+  private const int _maxLogChars = 65536;
   private AsymmetricCipherKeyPair? _keyPair;
 
   [ObservableProperty]
@@ -45,24 +48,34 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
     }
   }
 
+  public Task GenerateKeyAsync(string pemSavePath) => Task.Run(() => GenerateKey(pemSavePath));
+
+  public Task LoadPrivateKeyAsync(string path) => Task.Run(() => LoadPrivateKey(path));
+
+  public Task SignBootloaderAsync(string binPath) => Task.Run(() => SignBootloader(binPath));
+
+  public Task SignFirmwareAsync(string apjPath) => Task.Run(() => SignFirmware(apjPath));
+
   public void GenerateKey(string pemSavePath) {
     try {
-      _keyPair = SignedFW.GenerateKey();
+      var pair = SignedFW.GenerateKey();
 
       TextWriter textWriter = new StringWriter();
       PemWriter pemWriter = new PemWriter(textWriter);
-      pemWriter.WriteObject(_keyPair);
+      pemWriter.WriteObject(pair);
       pemWriter.Writer.Flush();
       var privatekey = pemWriter.Writer.ToString() ?? "";
 
       var (privDat, pubDat) = DeriveSiblingKeyPaths(pemSavePath);
       WritePrivateKeyFile(pemSavePath, privatekey);
       WritePrivateKeyFile(privDat,
-          "PRIVATE_KEYV1:" + Convert.ToBase64String(((Ed25519PrivateKeyParameters)_keyPair.Private).GetEncoded()));
+          "PRIVATE_KEYV1:" + Convert.ToBase64String(((Ed25519PrivateKeyParameters)pair.Private).GetEncoded()));
       File.WriteAllText(pubDat,
-          "PUBLIC_KEYV1:" + Convert.ToBase64String(((Ed25519PublicKeyParameters)_keyPair.Public).GetEncoded()));
+          "PUBLIC_KEYV1:" + Convert.ToBase64String(((Ed25519PublicKeyParameters)pair.Public).GetEncoded()));
 
-      PublicKeyText = Convert.ToBase64String(((Ed25519PublicKeyParameters)_keyPair.Public).GetEncoded());
+      _keyPair = pair;
+      var pubText = Convert.ToBase64String(((Ed25519PublicKeyParameters)pair.Public).GetEncoded());
+      RunUi(() => PublicKeyText = pubText);
       AppendLog("Key generated. Protect your private key, if lost there is no method to get it back.");
     } catch (Exception ex) {
       AppendLog("Generate key failed: " + ex.Message);
@@ -72,16 +85,23 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
   public void LoadPrivateKey(string path) {
     try {
       var pem = File.ReadAllText(path);
+      AsymmetricCipherKeyPair pair;
       if (pem.Contains("PRIVATE_KEYV1")) {
         pem = pem.Replace("PRIVATE_KEYV1:", "");
         var keyap = Convert.FromBase64String(pem.Trim());
-        _keyPair = SignedFW.GenerateKey(keyap);
+        pair = SignedFW.GenerateKey(keyap);
       } else {
         PemReader pr = new PemReader(new StringReader(pem));
-        var key = (Ed25519PrivateKeyParameters)pr.ReadObject();
-        _keyPair = new AsymmetricCipherKeyPair(key.GeneratePublicKey(), key);
+        var obj = pr.ReadObject();
+        pair = obj switch {
+          AsymmetricCipherKeyPair kp when kp.Private is Ed25519PrivateKeyParameters => kp,
+          Ed25519PrivateKeyParameters pk => new AsymmetricCipherKeyPair(pk.GeneratePublicKey(), pk),
+          _ => throw new InvalidDataException("PEM did not contain an Ed25519 private key."),
+        };
       }
-      PublicKeyText = Convert.ToBase64String(((Ed25519PublicKeyParameters)_keyPair.Public).GetEncoded());
+      _keyPair = pair;
+      var pubText = Convert.ToBase64String(((Ed25519PublicKeyParameters)pair.Public).GetEncoded());
+      RunUi(() => PublicKeyText = pubText);
       AppendLog("Private key loaded.");
     } catch (Exception ex) {
       AppendLog("Load private key failed: " + ex.Message);
@@ -89,14 +109,15 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
   }
 
   public void SignBootloader(string binPath) {
-    if (_keyPair == null) {
+    var pair = _keyPair;
+    if (pair == null) {
       AppendLog("Load or generate a key first.");
       return;
     }
     try {
-      BootloaderPath = binPath;
-      var ms = SignedFW.CreateSignedBL(_keyPair, binPath);
-      var outPath = Path.Combine(Path.GetDirectoryName(binPath)!,
+      RunUi(() => BootloaderPath = binPath);
+      var ms = SignedFW.CreateSignedBL(pair, binPath);
+      var outPath = Path.Combine(Path.GetDirectoryName(binPath) ?? "",
           Path.GetFileNameWithoutExtension(binPath) + "-signed.bin");
       File.WriteAllBytes(outPath, ms);
       AppendLog("Signed bootloader written: " + outPath);
@@ -106,14 +127,15 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
   }
 
   public void SignFirmware(string apjPath) {
-    if (_keyPair == null) {
+    var pair = _keyPair;
+    if (pair == null) {
       AppendLog("Load or generate a key first.");
       return;
     }
     try {
-      FirmwarePath = apjPath;
-      var output = SignedFW.CreateSignedAPJ(_keyPair, apjPath);
-      var outPath = Path.Combine(Path.GetDirectoryName(apjPath)!,
+      RunUi(() => FirmwarePath = apjPath);
+      var output = SignedFW.CreateSignedAPJ(pair, apjPath);
+      var outPath = Path.Combine(Path.GetDirectoryName(apjPath) ?? "",
           Path.GetFileNameWithoutExtension(apjPath) + "-signed.apj");
       File.WriteAllBytes(outPath, output);
       AppendLog("Signed firmware written: " + outPath);
@@ -122,7 +144,18 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
     }
   }
 
+  private static void RunUi(Action action) {
+    if (Dispatcher.UIThread.CheckAccess()) {
+      action();
+    } else {
+      Dispatcher.UIThread.Post(action);
+    }
+  }
+
   private void AppendLog(string line) {
-    Log += $"{DateTime.Now:HH:mm:ss}  {line}\n";
+    RunUi(() => {
+      var next = Log + $"{DateTime.Now:HH:mm:ss}  {line}\n";
+      Log = next.Length > _maxLogChars ? next[^_maxLogChars..] : next;
+    });
   }
 }

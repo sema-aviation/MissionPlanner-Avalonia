@@ -25,7 +25,6 @@ public partial class ConfigHWOSDViewModel : ParamPageBase {
   }
 
   [RelayCommand]
-  [System.Obsolete]
   private async Task EnableTelemetry() {
     if (comPort.BaseStream?.IsOpen != true) {
       Status = "offline — connect first.";
@@ -33,14 +32,26 @@ public partial class ConfigHWOSDViewModel : ParamPageBase {
     }
     try {
       Status = "Setting stream rates…";
-      await Task.Run(() => {
+      var sysid = (byte)comPort.sysidcurrent;
+      var compid = (byte)comPort.compidcurrent;
+      int written = await AppState.RunMavCommandAsync(() => {
+        int count = 0;
         foreach (var stream in _streams) {
           foreach (var suffix in _suffixes) {
-            comPort.setParam(stream + "_" + suffix, 2);
+            var name = stream + "_" + suffix;
+            if (!comPort.MAV.param.ContainsKey(name)) {
+              continue;
+            }
+            if (comPort.setParam(sysid, compid, name, 2)) {
+              count++;
+            }
           }
         }
+        return count;
       });
-      Status = "✓ Telemetry streams enabled (2 Hz).";
+      Status = written > 0
+          ? $"✓ Telemetry streams enabled (2 Hz, {written} params updated)."
+          : "No SR0/SR1/SR3 stream rate parameters found on autopilot.";
     } catch (Exception ex) {
       Status = ex.Message;
     }

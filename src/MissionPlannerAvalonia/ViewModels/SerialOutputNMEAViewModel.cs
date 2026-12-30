@@ -143,39 +143,48 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
         }
 
         var cs = _comPort.MAV.cs;
+        double csLat = double.IsFinite(cs.lat) ? cs.lat : 0;
+        double csLng = double.IsFinite(cs.lng) ? cs.lng : 0;
+        double csAltAsl = double.IsFinite(cs.altasl) ? cs.altasl : 0;
+        double csYaw = double.IsFinite(cs.yaw) ? cs.yaw : 0;
+        double csGroundSpeed = double.IsFinite(cs.groundspeed) ? cs.groundspeed : 0;
+        double csGroundCourse = double.IsFinite(cs.groundcourse) ? cs.groundcourse : 0;
+        double csHdop = double.IsFinite(cs.gpshdop) ? cs.gpshdop : 0;
 
-        double lat = (int)cs.lat + (cs.lat - (int)cs.lat) * .6f;
-        double lng = (int)cs.lng + (cs.lng - (int)cs.lng) * .6f;
-        var now = DateTime.Now.ToUniversalTime();
+        double lat = (int)csLat + (csLat - (int)csLat) * .6;
+        double lng = (int)csLng + (csLng - (int)csLng) * .6;
+        double altM = CurrentState.multiplieralt > 0 ? csAltAsl / CurrentState.multiplieralt : csAltAsl;
+        var now = DateTime.UtcNow;
 
         string line = string.Format(CultureInfo.InvariantCulture,
             "$GP{0},{1:HHmmss.fff},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},", "GGA",
             now, Math.Abs(lat * 100).ToString("0000.00000", CultureInfo.InvariantCulture),
-            cs.lat < 0 ? "S" : "N",
+            csLat < 0 ? "S" : "N",
             Math.Abs(lng * 100).ToString("00000.00000", CultureInfo.InvariantCulture),
-            cs.lng < 0 ? "W" : "E",
-            cs.gpsstatus >= 3 ? 1 : 0, cs.satcount, cs.gpshdop,
-            cs.altasl / CurrentState.multiplieralt, "M", "0.0", "M", "");
+            csLng < 0 ? "W" : "E",
+            cs.gpsstatus >= 3 ? 1 : 0, cs.satcount, csHdop,
+            altM, "M", "0.0", "M", "");
         Send(line);
 
         line = string.Format(CultureInfo.InvariantCulture,
             "$GP{0},{1},{2},{3},{4},{5:HHmmss.fff},{6},{7}", "GLL",
             Math.Abs(lat * 100).ToString("0000.00", CultureInfo.InvariantCulture),
-            cs.lat < 0 ? "S" : "N",
+            csLat < 0 ? "S" : "N",
             Math.Abs(lng * 100).ToString("00000.00", CultureInfo.InvariantCulture),
-            cs.lng < 0 ? "W" : "E", now, "A", "A");
+            csLng < 0 ? "W" : "E", now, "A", "A");
         Send(line);
 
         line = string.Format(CultureInfo.InvariantCulture,
-            "$GP{0},{1:0.0},{2},{3},{4},{5}", "HDG", cs.yaw, 0, "E", 0, "E");
+            "$GP{0},{1:0.0},{2},{3},{4},{5}", "HDG", csYaw, 0, "E", 0, "E");
         Send(line);
 
         double groundSpeedMs = CurrentState.multiplierspeed > 0
-            ? cs.groundspeed / CurrentState.multiplierspeed
-            : cs.groundspeed;
+            ? csGroundSpeed / CurrentState.multiplierspeed
+            : csGroundSpeed;
         line = string.Format(CultureInfo.InvariantCulture,
             "$GP{0},{1},{2},{3},{4}", "VTG",
-            cs.groundcourse.ToString("000"), cs.yaw.ToString("000"),
+            csGroundCourse.ToString("000", CultureInfo.InvariantCulture),
+            csYaw.ToString("000", CultureInfo.InvariantCulture),
             (groundSpeedMs * 1.943844).ToString("00.0", CultureInfo.InvariantCulture),
             (groundSpeedMs * 3.6).ToString("00.0", CultureInfo.InvariantCulture));
         Send(line);
@@ -183,15 +192,16 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
         line = string.Format(CultureInfo.InvariantCulture,
             "$GP{0},{1:HHmmss.fff},{2},{3},{4},{5},{6},{7},{8},{9:ddMMyy},{10},{11},{12}", "RMC",
             now, "A", Math.Abs(lat * 100).ToString("0.00000", CultureInfo.InvariantCulture),
-            cs.lat < 0 ? "S" : "N",
+            csLat < 0 ? "S" : "N",
             Math.Abs(lng * 100).ToString("0.00000", CultureInfo.InvariantCulture),
-            cs.lng < 0 ? "W" : "E",
+            csLng < 0 ? "W" : "E",
             (groundSpeedMs * 1.943844).ToString("0.0", CultureInfo.InvariantCulture),
-            cs.groundcourse.ToString("0.0", CultureInfo.InvariantCulture), now, 0, "E", "A");
+            csGroundCourse.ToString("0.0", CultureInfo.InvariantCulture), now, 0, "E", "A");
         Send(line);
 
-        var nextSend = DateTime.Now.AddMilliseconds(1000 / Math.Max(0.1, UpdateRateHz));
-        var sleepFor = Math.Min((int)Math.Abs((nextSend - DateTime.Now).TotalMilliseconds), 4000);
+        double rate = double.IsFinite(UpdateRateHz) ? Math.Clamp(UpdateRateHz, 0.1, 20.0) : 5.0;
+        var nextSend = DateTime.UtcNow.AddMilliseconds(1000.0 / rate);
+        var sleepFor = Math.Min((int)Math.Abs((nextSend - DateTime.UtcNow).TotalMilliseconds), 4000);
         Thread.Sleep(Math.Max(1, sleepFor));
       } catch {
         Thread.Sleep(50);
@@ -217,10 +227,11 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
         break;
       }
 
-      checksum = checksum == 0 ? Convert.ToByte(c) : checksum ^ Convert.ToByte(c);
+      int b = c & 0xFF;
+      checksum = checksum == 0 ? b : checksum ^ b;
     }
 
-    return checksum.ToString("X2");
+    return checksum.ToString("X2", CultureInfo.InvariantCulture);
   }
 
   private void Stop() {
@@ -232,21 +243,23 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
 
     _listener = null;
 
-    try {
-      _thread?.Join(500);
-    } catch {
-    }
-
-    _thread = null;
-
-    try {
-      if (_stream != null && _stream.IsOpen) {
-        _stream.Close();
-      }
-    } catch {
-    }
-
+    var stream = _stream;
     _stream = null;
+    if (stream != null) {
+      _ = Services.MavLinkTransportRelease.ReleaseStream(stream);
+    }
+
+    var thread = _thread;
+    _thread = null;
+    if (thread != null) {
+      _ = Task.Run(() => {
+        try {
+          thread.Join(500);
+        } catch {
+        }
+      });
+    }
+
     ConnectButtonText = "Connect";
     Status = "Stopped.";
     OnPropertyChanged(nameof(IsRunning));

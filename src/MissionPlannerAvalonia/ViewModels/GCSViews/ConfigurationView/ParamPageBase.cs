@@ -27,7 +27,13 @@ public partial class ParamPageBase : ViewModelBase {
   }
 
   protected void FByPrefix(string prefix) {
-    foreach (var key in System.Linq.Enumerable.ToList(comPort.MAV.param.Keys)) {
+    string[] keys;
+    try {
+      keys = System.Linq.Enumerable.ToArray(comPort.MAV.param.Keys);
+    } catch {
+      return;
+    }
+    foreach (var key in keys) {
       if (key.StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase)) {
         F(key);
       }
@@ -42,7 +48,7 @@ public partial class ParamPageBase : ViewModelBase {
     }
 
     try {
-      await Task.Run(() => {
+      await AppState.RunMavCommandAsync(() => {
         try {
           comPort.getParamListMavftp(comPort.MAV.sysid, comPort.MAV.compid);
         } catch {

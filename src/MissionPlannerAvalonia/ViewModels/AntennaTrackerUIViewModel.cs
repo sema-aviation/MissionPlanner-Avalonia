@@ -13,7 +13,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
-public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
+public partial class AntennaTrackerUIViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private const string _keyPrefix = "Tracker_";
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
@@ -135,6 +135,10 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
     UpdateSpeedAccelEnabled();
   }
 
+  public void OnActivated() => Activate();
+
+  public void OnDeactivated() => Deactivate();
+
   public void Activate() {
     RefreshPorts();
     if (IsRunning) {
@@ -212,13 +216,14 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void Connect() {
+  private async Task Connect() {
     SaveSettings();
 
     if (IsRunning) {
       StopLoop();
-      _tracker?.Close();
+      var old = _tracker;
       _tracker = null;
+      old?.Close();
       ControlsEnabled = true;
       ConnectText = "Connect";
       Status = "Disconnected.";
@@ -236,10 +241,12 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
       _ => new MaestroDriver(),
     };
 
+    string port = SelectedPort;
+    int baud = ParseInt(SelectedBaud, 9600);
     try {
       driver.ComPort = new SerialPort {
-        PortName = SelectedPort,
-        BaudRate = ParseInt(SelectedBaud, 9600),
+        PortName = port,
+        BaudRate = baud,
       };
     } catch (Exception ex) {
       Status = "Error connecting: " + ex.Message;
@@ -275,23 +282,28 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    if (!driver.Init(out var err)) {
+    Status = $"Connecting to {port}…";
+    var (ok, err) = await Task.Run(() => {
+      if (!driver.Init(out var initErr)) {
+        return (false, initErr);
+      }
+      driver.Setup();
+      try {
+        driver.PanAndTilt(0, 0);
+      } catch (Exception ex) {
+        driver.Close();
+        return (false, "Failed to set initial pan and tilt: " + ex.Message);
+      }
+      return (true, "");
+    });
+
+    if (!ok) {
       Status = err;
       return;
     }
 
-    driver.Setup();
-
     PanCenter = driver.PanPWMCenter.ToString(CultureInfo.InvariantCulture);
     TiltCenter = driver.TiltPWMCenter.ToString(CultureInfo.InvariantCulture);
-
-    try {
-      driver.PanAndTilt(0, 0);
-    } catch (Exception ex) {
-      Status = "Failed to set initial pan and tilt: " + ex.Message;
-      driver.Close();
-      return;
-    }
 
     _tracker = driver;
     ControlsEnabled = false;
@@ -301,12 +313,13 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void HomeCenter() {
+  private async Task HomeCenter() {
     ManualAzimuth = 0;
     ManualElevation = 0;
-    if (_tracker != null) {
+    var tracker = _tracker;
+    if (tracker != null) {
       try {
-        _tracker.PanAndTilt(0, 0);
+        await Task.Run(() => tracker.PanAndTilt(0, 0));
       } catch (Exception ex) {
         Status = "Center failed: " + ex.Message;
       }
@@ -546,13 +559,16 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
     public abstract bool PanAndTilt(double pan, double tilt);
 
     public void Close() {
-      try {
-        ComPort?.Close();
-      } catch {
+      var port = ComPort;
+      if (port != null) {
+        _ = Services.MavLinkTransportRelease.ReleaseStream(port);
       }
     }
 
     protected static double Wrap180(double input) {
+      if (!double.IsFinite(input)) {
+        return 0;
+      }
       if (input > 180) {
         return input - 360;
       }
@@ -565,6 +581,9 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
     }
 
     protected static short Constrain(double input, double min, double max) {
+      if (!double.IsFinite(input)) {
+        return (short)Math.Clamp((min + max) / 2.0, short.MinValue, short.MaxValue);
+      }
       if (input < min) {
         return (short)min;
       }

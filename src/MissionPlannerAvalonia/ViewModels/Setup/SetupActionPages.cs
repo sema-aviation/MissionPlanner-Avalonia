@@ -15,7 +15,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace MissionPlannerAvalonia.ViewModels.Setup;
 
-public partial class SikRadioViewModel : ViewModelBase {
+public partial class SikRadioViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
 
   private static readonly (int Num, string Name, string Label)[] _regMap = {
     (0, "FORMAT", "Format"),
@@ -544,11 +544,11 @@ public partial class SikRadioViewModel : ViewModelBase {
       MissionPlanner.Radio.Uploader.Board.DEVICE_ID_RFD900A =>
           $"https://firmware.ardupilot.org/SiK/{ch}/radio~rfd900a.ihx",
       MissionPlanner.Radio.Uploader.Board.DEVICE_ID_RFD900U => beta
-          ? "http://files.rfdesign.com.au/Files/firmware/MPSiK%20V2.6%20rfd900u.ihx"
-          : "http://files.rfdesign.com.au/Files/firmware/RFDSiK%20V1.9%20rfd900u.ihx",
+          ? "https://files.rfdesign.com.au/Files/firmware/MPSiK%20V2.6%20rfd900u.ihx"
+          : "https://files.rfdesign.com.au/Files/firmware/RFDSiK%20V1.9%20rfd900u.ihx",
       MissionPlanner.Radio.Uploader.Board.DEVICE_ID_RFD900P => beta
-          ? "http://files.rfdesign.com.au/Files/firmware/MPSiK%20V2.6%20rfd900p.ihx"
-          : "http://files.rfdesign.com.au/Files/firmware/RFDSiK%20V1.9%20rfd900p.ihx",
+          ? "https://files.rfdesign.com.au/Files/firmware/MPSiK%20V2.6%20rfd900p.ihx"
+          : "https://files.rfdesign.com.au/Files/firmware/RFDSiK%20V1.9%20rfd900p.ihx",
       _ => null,
     };
   }
@@ -700,8 +700,10 @@ public partial class SikRadioViewModel : ViewModelBase {
           if (match.Success) {
             var t = (Environment.TickCount - tickStart) / 1000.0;
             RssiSample?.Invoke(t,
-                double.Parse(match.Groups[1].Value), double.Parse(match.Groups[2].Value),
-                double.Parse(match.Groups[3].Value), double.Parse(match.Groups[4].Value));
+                double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(match.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture),
+                double.Parse(match.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture));
           }
         } catch {
           System.Threading.Thread.Sleep(150);
@@ -996,8 +998,36 @@ public partial class SikRadioViewModel : ViewModelBase {
     }
   }
 
+  public void OnActivated() => RefreshPorts();
+
+  public void OnDeactivated() => CloseLiveResources();
+
+  public void Dispose() => CloseLiveResources();
+
+  private void CloseLiveResources() {
+    try {
+      if (RssiRunning) {
+        _ = StartRssi();
+      }
+    } catch {
+    }
+    try {
+      if (TerminalOpen) {
+        _ = OpenTerminal();
+      }
+    } catch {
+    }
+  }
+
   private void AppendLog(string line) {
-    void Do() => Log += (Log.Length > 0 ? "\n" : "") + line;
+    void Do() {
+      string next = Log + (Log.Length > 0 ? "\n" : "") + line;
+      const int maxLen = 64 * 1024;
+      if (next.Length > maxLen) {
+        next = next.Substring(next.Length - maxLen);
+      }
+      Log = next;
+    }
     if (Dispatcher.UIThread.CheckAccess()) {
       Do();
     } else {

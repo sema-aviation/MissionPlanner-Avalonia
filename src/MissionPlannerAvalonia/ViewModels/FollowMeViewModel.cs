@@ -20,6 +20,7 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
   private Thread? _thread;
   private volatile bool _run;
 
+  private readonly object _locLock = new();
   private readonly PointLatLngAlt _gotoLocation = new(0, 0, 0, "Goto");
   private bool _guidedSet;
 
@@ -75,10 +76,16 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
 
   private void PushManual() {
     if (!UseSerialGps) {
-      _gotoLocation.Lat = ManualLat;
-      _gotoLocation.Lng = ManualLng;
-      _gotoLocation.Alt = RelativeAltM;
-      _gotoLocation.Tag = "manual";
+      if (!double.IsFinite(ManualLat) || !double.IsFinite(ManualLng)
+          || ManualLat is < -90 or > 90 || ManualLng is < -180 or > 180) {
+        return;
+      }
+      lock (_locLock) {
+        _gotoLocation.Lat = ManualLat;
+        _gotoLocation.Lng = ManualLng;
+        _gotoLocation.Alt = double.IsFinite(RelativeAltM) ? RelativeAltM : 100;
+        _gotoLocation.Tag = "manual";
+      }
     }
   }
 
@@ -110,6 +117,24 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
 
     if (_comPort.BaseStream?.IsOpen != true) {
       Status = "Connect to a vehicle first.";
+      return;
+    }
+
+    if (!double.IsFinite(RelativeAltM) || RelativeAltM <= 0) {
+      Status = "Relative altitude must be a positive finite number.";
+      return;
+    }
+
+    if (!double.IsFinite(UpdateRateHz) || UpdateRateHz <= 0) {
+      Status = "Update rate must be positive.";
+      return;
+    }
+
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Start Follow Me (GUIDED)?",
+        $"This will switch the vehicle to GUIDED mode and continuously command it to fly at "
+            + $"{RelativeAltM.ToString("0.#", CultureInfo.InvariantCulture)} m relative altitude. Continue?");
+    if (!confirmed) {
       return;
     }
 
@@ -146,32 +171,48 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
 
   [Obsolete]
   private void MainLoop() {
-    DateTime nextSend = DateTime.Now;
+    DateTime nextSend = DateTime.UtcNow;
     while (_run) {
+      double rate = double.IsFinite(UpdateRateHz) ? Math.Clamp(UpdateRateHz, 0.1, 10.0) : 0.5;
       try {
         if (UseSerialGps && _gps != null) {
           ParseNmea(_gps.ReadLine());
         }
 
-        if (DateTime.Now > nextSend && _gotoLocation.Lat != 0 && _gotoLocation.Lng != 0) {
-          nextSend = DateTime.Now.AddMilliseconds(1000 / Math.Max(0.1, UpdateRateHz));
+        double lat, lng, alt;
+        string tag;
+        lock (_locLock) {
+          lat = _gotoLocation.Lat;
+          lng = _gotoLocation.Lng;
+          alt = double.IsFinite(RelativeAltM) && RelativeAltM > 0 ? RelativeAltM : _gotoLocation.Alt;
+          tag = _gotoLocation.Tag ?? "";
+        }
+
+        if (DateTime.UtcNow > nextSend
+            && double.IsFinite(lat) && double.IsFinite(lng) && double.IsFinite(alt) && alt > 0
+            && lat is >= -90 and <= 90 && lng is >= -180 and <= 180
+            && !(lat == 0 && lng == 0)) {
+          nextSend = DateTime.UtcNow.AddMilliseconds(1000.0 / rate);
 
           var gotohere = new Locationwp {
             id = (ushort)MAVLink.MAV_CMD.WAYPOINT,
-            alt = (float)RelativeAltM,
-            lat = _gotoLocation.Lat,
-            lng = _gotoLocation.Lng,
+            alt = (float)alt,
+            lat = lat,
+            lng = lng,
           };
 
-          string label = $"{_gotoLocation.Lat:0.0000000} {_gotoLocation.Lng:0.0000000} "
-              + $"{RelativeAltM:0} {_gotoLocation.Tag}";
+          string label = string.Format(CultureInfo.InvariantCulture,
+              "{0:0.0000000} {1:0.0000000} {2:0} {3}", lat, lng, alt, tag);
           Dispatcher.UIThread.Post(() => LocationLabel = label);
 
-          if (_comPort.BaseStream.IsOpen && !_comPort.giveComport) {
+          if (_comPort.BaseStream?.IsOpen == true && !_comPort.giveComport) {
             try {
-
-              _comPort.setGuidedModeWP(gotohere, !_guidedSet);
-              _guidedSet = true;
+              AppState.RunMavCommandAsync(() => {
+                if (_comPort.BaseStream?.IsOpen == true && !_comPort.giveComport) {
+                  _comPort.setGuidedModeWP(gotohere, !_guidedSet);
+                  _guidedSet = true;
+                }
+              }).GetAwaiter().GetResult();
             } catch {
             }
           }
@@ -181,7 +222,7 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
           Thread.Sleep(50);
         }
       } catch {
-        Thread.Sleep((int)(1000 / Math.Max(0.1, UpdateRateHz)));
+        Thread.Sleep((int)(1000.0 / rate));
       }
     }
   }
@@ -200,7 +241,7 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    if (items[items.Length - 1] != GetChecksum(line.Trim())) {
+    if (!string.Equals(items[items.Length - 1], GetChecksum(line.Trim()), StringComparison.OrdinalIgnoreCase)) {
       return;
     }
 
@@ -209,22 +250,33 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    double lat = double.Parse(items[2], CultureInfo.InvariantCulture) / 100.0;
+    if (!double.TryParse(items[2], NumberStyles.Any, CultureInfo.InvariantCulture, out double rawLat)
+        || !double.TryParse(items[4], NumberStyles.Any, CultureInfo.InvariantCulture, out double rawLng)) {
+      return;
+    }
+
+    double lat = rawLat / 100.0;
     lat = (int)lat + (lat - (int)lat) / 0.60;
     if (items[3] == "S") {
       lat *= -1;
     }
 
-    double lng = double.Parse(items[4], CultureInfo.InvariantCulture) / 100.0;
+    double lng = rawLng / 100.0;
     lng = (int)lng + (lng - (int)lng) / 0.60;
     if (items[5] == "W") {
       lng *= -1;
     }
 
-    _gotoLocation.Lat = lat;
-    _gotoLocation.Lng = lng;
-    _gotoLocation.Alt = RelativeAltM;
-    _gotoLocation.Tag = "Sats " + items[7] + " hdop " + items[8];
+    if (!double.IsFinite(lat) || !double.IsFinite(lng) || lat is < -90 or > 90 || lng is < -180 or > 180) {
+      return;
+    }
+
+    lock (_locLock) {
+      _gotoLocation.Lat = lat;
+      _gotoLocation.Lng = lng;
+      _gotoLocation.Alt = double.IsFinite(RelativeAltM) && RelativeAltM > 0 ? RelativeAltM : 100;
+      _gotoLocation.Tag = "Sats " + items[7] + " hdop " + items[8];
+    }
   }
 
   private static string GetChecksum(string sentence) {
@@ -235,36 +287,35 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
       }
 
       if (c == '*') {
-        return checksum.ToString("X2");
+        return checksum.ToString("X2", CultureInfo.InvariantCulture);
       }
 
-      checksum = checksum == 0 ? Convert.ToByte(c) : checksum ^ Convert.ToByte(c);
+      int b = c & 0xFF;
+      checksum = checksum == 0 ? b : checksum ^ b;
     }
 
-    return checksum.ToString("X2");
+    return checksum.ToString("X2", CultureInfo.InvariantCulture);
   }
 
   private void Stop() {
     _run = false;
     var gps = _gps;
     _gps = null;
-    try {
-      if (gps != null && gps.IsOpen) {
-        gps.Close();
-      }
-    } catch {
-    }
-    try {
-      gps?.Dispose();
-    } catch {
+    if (gps != null) {
+      _ = Services.MavLinkTransportRelease.ReleaseStream(gps);
     }
 
-    try {
-      _thread?.Join(500);
-    } catch {
-    }
-
+    var thread = _thread;
     _thread = null;
+    if (thread != null) {
+      _ = Task.Run(() => {
+        try {
+          thread.Join(500);
+        } catch {
+        }
+      });
+    }
+
     ConnectButtonText = "Start";
     Status = "Stopped.";
     OnPropertyChanged(nameof(IsRunning));

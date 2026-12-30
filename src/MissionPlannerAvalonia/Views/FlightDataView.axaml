@@ -60,6 +60,10 @@
           ThrottlePercent="{Binding ThrottlePercent}"
           Failsafe="{Binding Failsafe}"
           LinkLost="{Binding LinkLost}"
+          HudMessage="{Binding HudMessage}"
+          EkfStatus="{Binding EkfStatus}"
+          VibeMax="{Binding VibeMax}"
+          VibeClipTotal="{Binding VibeClipTotal}"
           SafetyActive="{Binding SafetyActive}"
           LinkQuality="{Binding LinkQuality}"
           TargetAlt="{Binding TargetAlt}"
@@ -306,13 +310,13 @@
 
           <Grid Margin="6" RowDefinitions="*,*" ColumnDefinitions="*,*">
             <ctl:Gauge x:Name="GVsi" Grid.Row="0" Grid.Column="0" Margin="6" MinHeight="120"
-                       Label="VSI" Units="m/s" Min="-10" Max="10" Value="{Binding VerticalSpeed}"
+                       Label="VSI" Units="{Binding SpeedUnit}" Min="-10" Max="10" Value="{Binding VerticalSpeed}"
                        DoubleTapped="OnGaugeDoubleTapped" />
             <ctl:Gauge x:Name="GSpeed" Grid.Row="0" Grid.Column="1" Margin="6" MinHeight="120"
-                       Label="Speed" Units="m/s" Min="0" Max="60" Value="{Binding AirSpeed}"
+                       Label="Speed" Units="{Binding SpeedUnit}" Min="0" Max="60" Value="{Binding AirSpeed}"
                        Value2="{Binding GroundSpeed}" DoubleTapped="OnGaugeDoubleTapped" />
             <ctl:Gauge x:Name="GAlt" Grid.Row="1" Grid.Column="0" Margin="6" MinHeight="120"
-                       Label="Alt" Units="m" Min="0" Max="1000" Value="{Binding Alt}"
+                       Label="Alt" Units="{Binding AltUnit}" Min="0" Max="1000" Value="{Binding Alt}"
                        DoubleTapped="OnGaugeDoubleTapped" />
             <ctl:Hsi Grid.Row="1" Grid.Column="1" Margin="6" MinHeight="120"
                      Heading="{Binding Yaw}" NavHeading="{Binding NavBearing}"
@@ -596,13 +600,22 @@
             <StackPanel Orientation="Horizontal" Spacing="12">
               <TextBlock Foreground="White" Text="{Binding SatCount, StringFormat='Sats: {0}'}" />
               <TextBlock Foreground="White" Text="{Binding GpsHdop, StringFormat='hdop: {0:0.0}'}" />
-              <TextBlock Foreground="White" Text="{Binding DistToHome, StringFormat='Home: {0:0} m'}" />
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <TextBlock Foreground="White" Text="{Binding DistToHome, StringFormat='Home: {0:0}'}" />
+                <TextBlock Foreground="White" Text="{Binding DistanceUnit}" />
+              </StackPanel>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="12">
-              <TextBlock Foreground="White" Text="{Binding GroundSpeed, StringFormat='GS: {0:0.0} m/s'}" />
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <TextBlock Foreground="White" Text="{Binding GroundSpeed, StringFormat='GS: {0:0.0}'}" />
+                <TextBlock Foreground="White" Text="{Binding SpeedUnit}" />
+              </StackPanel>
               <TextBlock Foreground="White"
                          Text="{Binding WindDir, StringFormat='Wind: {0:0}°'}" />
-              <TextBlock Foreground="White" Text="{Binding WindVel, StringFormat='{}{0:0.0} m/s'}" />
+              <StackPanel Orientation="Horizontal" Spacing="2">
+                <TextBlock Foreground="White" Text="{Binding WindVel, StringFormat='{}{0:0.0}'}" />
+                <TextBlock Foreground="White" Text="{Binding SpeedUnit}" />
+              </StackPanel>
             </StackPanel>
             <StackPanel Orientation="Horizontal">
               <TextBlock Foreground="#CCCCCC" FontSize="11"

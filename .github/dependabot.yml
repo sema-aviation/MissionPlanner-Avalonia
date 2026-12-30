@@ -21,6 +21,9 @@ updates:
       # Mapsui 5.1 targets Avalonia 11.x; Avalonia 12 throws TypeLoadException at runtime.
       - dependency-name: "Avalonia*"
         update-types: ["version-update:semver-major"]
+      # Keep System.IO.Ports aligned with our net10.0 target framework.
+      - dependency-name: "System.IO.Ports"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"

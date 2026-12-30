@@ -35,7 +35,6 @@
     <PackageReference Include="Projektanker.Icons.Avalonia" />
     <PackageReference Include="Projektanker.Icons.Avalonia.FontAwesome" />
     <PackageReference Include="System.IO.Ports" />
-    <PackageReference Include="Tmds.DBus.Protocol" />
     <PackageReference Include="ScottPlot.Avalonia" />
     <PackageReference Include="MoonSharp" />
     <PackageReference Include="LibVLCSharp.Avalonia" />

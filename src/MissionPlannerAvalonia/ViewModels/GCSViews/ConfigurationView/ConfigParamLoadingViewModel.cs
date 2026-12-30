@@ -63,7 +63,7 @@ public partial class ConfigParamLoadingViewModel : ViewModelBase, IBackstageLife
     }
     Status = "Requesting parameters…";
     try {
-      await Task.Run(() => _comPort.getParamList());
+      await AppState.RunMavCommandAsync(() => _comPort.getParamList());
       Tick();
     } catch (Exception ex) {
       Status = "Retry failed: " + ex.Message;

@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia.Threading;
@@ -9,7 +11,7 @@ using MissionPlanner;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigHWESP8266ViewModel : ViewModelBase {
+public partial class ConfigHWESP8266ViewModel : ViewModelBase, IBackstageLifecycle {
   private const byte _udpBridge = (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_UDP_BRIDGE;
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
@@ -58,10 +60,24 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
   public ConfigHWESP8266ViewModel() {
+    Status = IsConnected ? "Ready." : "Not connected.";
+  }
+
+  public void OnActivated() {
     if (IsConnected) {
-      _ = Task.Run(Activate);
+      _ = ActivateSafeAsync();
     } else {
       Status = "Not connected.";
+    }
+  }
+
+  public void OnDeactivated() { }
+
+  private async Task ActivateSafeAsync() {
+    try {
+      await Activate();
+    } catch (Exception ex) {
+      await Dispatcher.UIThread.InvokeAsync(() => Status = "ESP8266 query failed: " + ex.Message);
     }
   }
 
@@ -71,7 +87,7 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
       return;
     }
 
-    await Task.Run(() => _comPort.sendPacket(new MAVLink.mavlink_param_request_list_t() {
+    await AppState.RunMavCommandAsync(() => _comPort.sendPacket(new MAVLink.mavlink_param_request_list_t() {
       target_system = 0,
       target_component = _udpBridge,
     }, _comPort.sysidcurrent, _udpBridge));
@@ -79,7 +95,12 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
     await Task.Delay(2000);
 
     byte sysid = _comPort.MAV.sysid;
-    var mav = _comPort.MAVlist[sysid, _udpBridge];
+    MAVState? mav;
+    try {
+      mav = _comPort.MAVlist[sysid, _udpBridge];
+    } catch {
+      mav = null;
+    }
 
     if (mav == null || !mav.param.ContainsKey("WIFI_SSID1")) {
       await Dispatcher.UIThread.InvokeAsync(() => {
@@ -91,20 +112,21 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
 
     string ssid = UnpackString(mav.param, "WIFI_SSID");
     string password = UnpackString(mav.param, "WIFI_PASSWORD");
-    string baud = mav.param["UART_BAUDRATE"].ToString();
-    string channel = mav.param["WIFI_CHANNEL"].ToString();
+    string baud = SafeParam(mav.param, "UART_BAUDRATE", "115200");
+    string channel = SafeParam(mav.param, "WIFI_CHANNEL", "11");
 
-    string debugEnabled = mav.param["DEBUG_ENABLED"].ToString();
-    string wifiMode = mav.param["WIFI_MODE"].ToString();
+    string debugEnabled = SafeParam(mav.param, "DEBUG_ENABLED", "0");
+    string wifiMode = SafeParam(mav.param, "WIFI_MODE", "0");
     string wifiIpAddress = UnpackIp(mav.param, "WIFI_IPADDRESS");
-    string wifiUdpHport = mav.param["WIFI_UDP_HPORT"].ToString();
-    string wifiUdpCport = mav.param["WIFI_UDP_CPORT"].ToString();
+    string wifiUdpHport = SafeParam(mav.param, "WIFI_UDP_HPORT", "0");
+    string wifiUdpCport = SafeParam(mav.param, "WIFI_UDP_CPORT", "0");
 
     string ipSta = UnpackIp(mav.param, "WIFI_IPSTA");
     string gatewaySta = UnpackIp(mav.param, "WIFI_GATEWAYSTA");
     string subnetSta = UnpackIp(mav.param, "WIFI_SUBNET_STA");
 
     string details = string.Format(
+      CultureInfo.InvariantCulture,
       "DEBUG_ENABLED {0},\n" +
       "WIFI_MODE {1},\n" +
       "WIFI_IPADDRESS {2},\n" +
@@ -131,15 +153,39 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
     });
   }
 
+  private static string SafeParam(MAVLink.MAVLinkParamList param, string name, string fallback) =>
+      param.ContainsKey(name) ? param[name].ToString() : fallback;
+
   private static string UnpackString(MAVLink.MAVLinkParamList param, string prefix) {
-    return (Encoding.ASCII.GetString(param[prefix + "1"].data) +
-            Encoding.ASCII.GetString(param[prefix + "2"].data) +
-            Encoding.ASCII.GetString(param[prefix + "3"].data) +
-            Encoding.ASCII.GetString(param[prefix + "4"].data)).TrimEnd('\0');
+    var sb = new StringBuilder();
+    for (int i = 1; i <= 4; i++) {
+      var key = prefix + i.ToString(CultureInfo.InvariantCulture);
+      if (param.ContainsKey(key) && param[key].data != null) {
+        sb.Append(Encoding.ASCII.GetString(param[key].data));
+      }
+    }
+    return sb.ToString().TrimEnd('\0');
   }
 
   private static string UnpackIp(MAVLink.MAVLinkParamList param, string name) {
+    if (!param.ContainsKey(name)) {
+      return "0.0.0.0";
+    }
     return new IPAddress(BitConverter.GetBytes((int)param[name])).ToString();
+  }
+
+  private static bool TryParseIpv4(string text, out uint value) {
+    value = 0;
+    if (!IPAddress.TryParse(text?.Trim(), out var ip)
+        || ip.AddressFamily != AddressFamily.InterNetwork) {
+      return false;
+    }
+    var bytes = ip.GetAddressBytes();
+    if (bytes.Length != 4) {
+      return false;
+    }
+    value = BitConverter.ToUInt32(bytes, 0);
+    return true;
   }
 
   private static byte[] StringToByteArray(string input, int start, int length) {
@@ -162,11 +208,27 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
       return;
     }
 
+    if (!int.TryParse(Channel, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ch)
+        || !int.TryParse(Baud, NumberStyles.Integer, CultureInfo.InvariantCulture, out int baud)
+        || !TryParseIpv4(IpSta, out uint ipSta)
+        || !TryParseIpv4(GatewaySta, out uint gwSta)
+        || !TryParseIpv4(SubnetSta, out uint subSta)) {
+      Status = "Invalid channel, baud rate, or IPv4 address.";
+      return;
+    }
+
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Save and Reboot ESP8266?",
+        "Write WiFi settings to the ESP8266 bridge and reboot it? Active WiFi telemetry will temporarily disconnect.");
+    if (!confirmed) {
+      return;
+    }
+
     Status = "Saving…";
-    bool pass = await Task.Run(() => {
+    bool pass = await AppState.RunMavCommandAsync(() => {
       try {
-        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_CHANNEL", int.Parse(Channel));
-        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "UART_BAUDRATE", int.Parse(Baud));
+        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_CHANNEL", ch);
+        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "UART_BAUDRATE", baud);
 
         SetU32("WIFI_SSID1", Ssid, 0);
         SetU32("WIFI_SSID2", Ssid, 4);
@@ -188,12 +250,9 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
         SetU32("WIFI_PWDSTA3", Password, 8);
         SetU32("WIFI_PWDSTA4", Password, 12);
 
-        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_IPSTA",
-          BitConverter.ToUInt32(IPAddress.Parse(IpSta).GetAddressBytes(), 0));
-        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_GATEWAYSTA",
-          BitConverter.ToUInt32(IPAddress.Parse(GatewaySta).GetAddressBytes(), 0));
-        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_SUBNET_STA",
-          BitConverter.ToUInt32(IPAddress.Parse(SubnetSta).GetAddressBytes(), 0));
+        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_IPSTA", ipSta);
+        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_GATEWAYSTA", gwSta);
+        _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_SUBNET_STA", subSta);
 
         _comPort.setParam((byte)_comPort.sysidcurrent, _udpBridge, "WIFI_MODE", StaMode ? 1 : 0);
 
@@ -217,8 +276,15 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
       return;
     }
 
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Reset ESP8266 to Defaults?",
+        "Erase all ESP8266 WiFi settings and restore factory defaults?");
+    if (!confirmed) {
+      return;
+    }
+
     Status = "Resetting to defaults…";
-    bool pass = await Task.Run(() => {
+    bool pass = await AppState.RunMavCommandAsync(() => {
       try {
         if (!_comPort.doCommand((byte)_comPort.sysidcurrent, _udpBridge,
           MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 2, 0, 0, 0, 0, 0, 0)) {
@@ -232,7 +298,7 @@ public partial class ConfigHWESP8266ViewModel : ViewModelBase {
     });
 
     if (pass) {
-      await Activate();
+      await ActivateSafeAsync();
       Status = "Programmed OK.";
     } else {
       Status = "Error setting parameter.";

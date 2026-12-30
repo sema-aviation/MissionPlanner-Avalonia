@@ -17,9 +17,11 @@ using Org.BouncyCastle.OpenSsl;
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class ConfigSecureViewModel : ViewModelBase {
+  private const int _maxLogChars = 65536;
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private uint _sequence;
   private byte[]? _sessionKey;
+  private bool _keysLoaded;
 
   private Ed25519PrivateKeyParameters? _signingKey;
 
@@ -46,20 +48,25 @@ public partial class ConfigSecureViewModel : ViewModelBase {
     }
 
     AppendLog("Requesting session key...");
-    var reply = await Task.Run(() =>
-        SendSecureCommand((uint)MAVLink.SECURE_COMMAND_OP.SECURE_COMMAND_GET_SESSION_KEY, Array.Empty<byte>(), sign: false));
+    try {
+      var reply = await AppState.RunMavCommandAsync(() =>
+          SendSecureCommand((uint)MAVLink.SECURE_COMMAND_OP.SECURE_COMMAND_GET_SESSION_KEY,
+              Array.Empty<byte>(), sign: false));
 
-    if (reply == null) {
-      AppendLog("No reply (timeout).");
-      return;
-    }
+      if (reply == null) {
+        AppendLog("No reply (timeout).");
+        return;
+      }
 
-    if (reply.Value.result == (byte)MAVLink.MAV_RESULT.ACCEPTED && reply.Value.data_length > 0) {
-      _sessionKey = reply.Value.data.Take(reply.Value.data_length).ToArray();
-      SessionKeyText = $"({_sessionKey.Length} bytes received)";
-      AppendLog($"Session key received ({_sessionKey.Length} bytes).");
-    } else {
-      AppendLog($"GET_SESSION_KEY {(MAVLink.MAV_RESULT)reply.Value.result}");
+      if (reply.Value.result == (byte)MAVLink.MAV_RESULT.ACCEPTED && reply.Value.data_length > 0) {
+        _sessionKey = reply.Value.data.Take(reply.Value.data_length).ToArray();
+        SessionKeyText = $"({_sessionKey.Length} bytes received)";
+        AppendLog($"Session key received ({_sessionKey.Length} bytes).");
+      } else {
+        AppendLog($"GET_SESSION_KEY {(MAVLink.MAV_RESULT)reply.Value.result}");
+      }
+    } catch (Exception ex) {
+      AppendLog("GET_SESSION_KEY failed: " + ex.Message);
     }
   }
 
@@ -72,37 +79,41 @@ public partial class ConfigSecureViewModel : ViewModelBase {
     Dispatcher.UIThread.Post(() => Keys.Clear());
     AppendLog("Requesting public keys...");
 
-    await Task.Run(() => {
-      for (byte idx = 0; idx < 10; idx++) {
+    try {
+      await AppState.RunMavCommandAsync(() => {
+        for (byte idx = 0; idx < 10; idx++) {
 
-        var reply = SendSecureCommand((uint)MAVLink.SECURE_COMMAND_OP.SECURE_COMMAND_GET_PUBLIC_KEYS,
-            new byte[] { idx, 1 }, sign: false);
+          var reply = SendSecureCommand((uint)MAVLink.SECURE_COMMAND_OP.SECURE_COMMAND_GET_PUBLIC_KEYS,
+              new byte[] { idx, 1 }, sign: false);
 
-        if (reply == null) {
-          AppendLog($"Slot {idx}: no reply (timeout). Stopping.");
-          break;
+          if (reply == null) {
+            AppendLog($"Slot {idx}: no reply (timeout). Stopping.");
+            break;
+          }
+
+          if (reply.Value.result != (byte)MAVLink.MAV_RESULT.ACCEPTED) {
+            AppendLog($"Slot {idx}: {(MAVLink.MAV_RESULT)reply.Value.result}. Stopping.");
+            break;
+          }
+
+          var data = reply.Value.data.Take(reply.Value.data_length).ToArray();
+          if (data.Length == 0) {
+            AppendLog($"Slot {idx}: empty. Stopping.");
+            break;
+          }
+
+          var keyBytes = data.Skip(1).ToArray();
+          var hex = BitConverter.ToString(keyBytes).Replace("-", "");
+          var slot = idx;
+          Dispatcher.UIThread.Post(() => Keys.Add(new SecureKeySlot(slot, hex)));
+          AppendLog($"Slot {idx}: {hex}");
         }
-
-        if (reply.Value.result != (byte)MAVLink.MAV_RESULT.ACCEPTED) {
-          AppendLog($"Slot {idx}: {(MAVLink.MAV_RESULT)reply.Value.result}. Stopping.");
-          break;
-        }
-
-        var data = reply.Value.data.Take(reply.Value.data_length).ToArray();
-        if (data.Length == 0) {
-          AppendLog($"Slot {idx}: empty. Stopping.");
-          break;
-        }
-
-        var keyBytes = data.Skip(1).ToArray();
-        var hex = BitConverter.ToString(keyBytes).Replace("-", "");
-        var slot = idx;
-        Dispatcher.UIThread.Post(() => Keys.Add(new SecureKeySlot(slot, hex)));
-        AppendLog($"Slot {idx}: {hex}");
-      }
-    });
-
-    AppendLog("Get keys done.");
+      });
+      _keysLoaded = true;
+      AppendLog("Get keys done.");
+    } catch (Exception ex) {
+      AppendLog("Get keys failed: " + ex.Message);
+    }
   }
 
   public async Task SetKeyFromFileAsync(string path) {
@@ -110,9 +121,18 @@ public partial class ConfigSecureViewModel : ViewModelBase {
       return;
     }
 
+    if (!_keysLoaded) {
+      AppendLog("Existing keys not yet loaded — querying board slots first...");
+      await GetKeys();
+      if (!_keysLoaded) {
+        AppendLog("Could not verify existing key slots; aborting to avoid overwriting slot 0.");
+        return;
+      }
+    }
+
     byte[] keyBytes;
     try {
-      keyBytes = LoadPublicKey(path);
+      keyBytes = await Task.Run(() => LoadPublicKey(path));
     } catch (Exception ex) {
       AppendLog("Failed to read key: " + ex.Message);
       return;
@@ -139,6 +159,14 @@ public partial class ConfigSecureViewModel : ViewModelBase {
     }
 
     var num = (byte)Math.Max(1, Keys.Count);
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Remove Bootloader Public Keys?",
+        $"Remove {num} trusted public key(s) starting at slot 0 from the flight controller? "
+            + "Removing trusted keys can lock you out of future signed updates if no backup key remains.");
+    if (!confirmed) {
+      return;
+    }
+
     AppendLog($"Removing {num} public key(s) starting at slot 0...");
     await SendSignedAsync((uint)MAVLink.SECURE_COMMAND_OP.SECURE_COMMAND_REMOVE_PUBLIC_KEYS,
         new byte[] { 0, num });
@@ -177,19 +205,23 @@ public partial class ConfigSecureViewModel : ViewModelBase {
       }
     }
 
-    var reply = await Task.Run(() => SendSecureCommand(op, data, sign: true));
-    if (reply == null) {
-      AppendLog("No reply (timeout).");
-      return;
-    }
+    try {
+      var reply = await AppState.RunMavCommandAsync(() => SendSecureCommand(op, data, sign: true));
+      if (reply == null) {
+        AppendLog("No reply (timeout).");
+        return;
+      }
 
-    var result = (MAVLink.MAV_RESULT)reply.Value.result;
-    AppendLog($"{(MAVLink.SECURE_COMMAND_OP)op} -> {result}");
-    if (result != MAVLink.MAV_RESULT.ACCEPTED) {
-      AppendLog("Command rejected. The loaded signing key's public key must already be a trusted "
-          + "key on the autopilot's bootloader for the signature to be accepted.");
-    } else {
-      await GetKeys();
+      var result = (MAVLink.MAV_RESULT)reply.Value.result;
+      AppendLog($"{(MAVLink.SECURE_COMMAND_OP)op} -> {result}");
+      if (result != MAVLink.MAV_RESULT.ACCEPTED) {
+        AppendLog("Command rejected. The loaded signing key's public key must already be a trusted "
+            + "key on the autopilot's bootloader for the signature to be accepted.");
+      } else {
+        await GetKeys();
+      }
+    } catch (Exception ex) {
+      AppendLog("Signed command failed: " + ex.Message);
     }
   }
 
@@ -224,13 +256,18 @@ public partial class ConfigSecureViewModel : ViewModelBase {
     var seq = Interlocked.Increment(ref _sequence);
 
     var sig = sign ? MakeSignature(seq, operation, data) : Array.Empty<byte>();
+    if (sign && sig.Length != 64) {
+      throw new InvalidOperationException($"Unexpected Ed25519 signature length: {sig.Length}");
+    }
+    if (data.Length + sig.Length > 220) {
+      throw new InvalidOperationException("Secure command payload + signature exceeds 220 bytes.");
+    }
     var sigLength = (byte)sig.Length;
 
     var payload = new byte[220];
-    Array.Copy(data, 0, payload, 0, Math.Min(data.Length, payload.Length));
+    Array.Copy(data, 0, payload, 0, data.Length);
     if (sigLength > 0) {
-
-      Array.Copy(sig, 0, payload, data.Length, Math.Min(sig.Length, payload.Length - data.Length));
+      Array.Copy(sig, 0, payload, data.Length, sig.Length);
     }
 
     var req = new MAVLink.mavlink_secure_command_t {
@@ -333,7 +370,10 @@ public partial class ConfigSecureViewModel : ViewModelBase {
   }
 
   private void AppendLog(string line) {
-    Dispatcher.UIThread.Post(() => Log += $"{DateTime.Now:HH:mm:ss}  {line}\n");
+    Dispatcher.UIThread.Post(() => {
+      var next = Log + $"{DateTime.Now:HH:mm:ss}  {line}\n";
+      Log = next.Length > _maxLogChars ? next[^_maxLogChars..] : next;
+    });
   }
 }
 

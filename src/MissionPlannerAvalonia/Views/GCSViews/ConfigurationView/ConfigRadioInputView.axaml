@@ -34,6 +34,10 @@
                          Text="{Binding Roll.Value, StringFormat='\{0\}'}" />
               <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" Foreground="White"
                          Text="{Binding Roll.Label}" />
+              <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,6,0"
+                         Foreground="#FF8080" FontSize="10"
+                         IsVisible="{Binding Roll.Max, Converter={x:Static ObjectConverters.IsNotNull}}"
+                         Text="{Binding Roll.Min, StringFormat='min {0}'}" />
             </Grid>
             <CheckBox Content="Reverse" IsChecked="{Binding RevRoll}" IsVisible="{Binding ShowReverse}" />
           </StackPanel>
@@ -47,6 +51,10 @@
                            Foreground="White" Text="{Binding Pitch.Value, StringFormat='\{0\}'}" />
               </Grid>
               <TextBlock Text="{Binding Pitch.Label}" Classes="fieldlbl" HorizontalAlignment="Center" />
+              <TextBlock Foreground="#FF8080" FontSize="10" HorizontalAlignment="Center"
+                         Text="{Binding Pitch.Max, StringFormat='max {0}'}" />
+              <TextBlock Foreground="#FF8080" FontSize="10" HorizontalAlignment="Center"
+                         Text="{Binding Pitch.Min, StringFormat='min {0}'}" />
               <CheckBox Content="Reverse" IsChecked="{Binding RevPitch}" IsVisible="{Binding ShowReverse}"
                         HorizontalAlignment="Center" />
             </StackPanel>
@@ -58,6 +66,10 @@
                            Foreground="White" Text="{Binding Throttle.Value, StringFormat='\{0\}'}" />
               </Grid>
               <TextBlock Text="{Binding Throttle.Label}" Classes="fieldlbl" HorizontalAlignment="Center" />
+              <TextBlock Foreground="#FF8080" FontSize="10" HorizontalAlignment="Center"
+                         Text="{Binding Throttle.Max, StringFormat='max {0}'}" />
+              <TextBlock Foreground="#FF8080" FontSize="10" HorizontalAlignment="Center"
+                         Text="{Binding Throttle.Min, StringFormat='min {0}'}" />
               <CheckBox Content="Reverse" IsChecked="{Binding RevThrottle}" IsVisible="{Binding ShowReverse}"
                         HorizontalAlignment="Center" />
             </StackPanel>
@@ -70,6 +82,9 @@
                          Text="{Binding Yaw.Value, StringFormat='\{0\}'}" />
               <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" Foreground="White"
                          Text="{Binding Yaw.Label}" />
+              <TextBlock VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,6,0"
+                         Foreground="#FF8080" FontSize="10"
+                         Text="{Binding Yaw.Max, StringFormat='max {0}'}" />
             </Grid>
             <CheckBox Content="Reverse" IsChecked="{Binding RevYaw}" IsVisible="{Binding ShowReverse}" />
           </StackPanel>
