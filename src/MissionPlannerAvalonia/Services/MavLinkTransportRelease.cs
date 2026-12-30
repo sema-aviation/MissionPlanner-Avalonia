@@ -24,7 +24,7 @@ public sealed class MavLinkTransportRelease {
       if (ReferenceEquals(current, ClosedMavLinkTransport.Instance)) {
         return _release ?? Task.FromResult(true);
       }
-      if (ReferenceEquals(_stream, current) && _release != null) {
+      if (_stream == current && _release != null) {
         return _release;
       }
 
@@ -58,7 +58,7 @@ public sealed class MavLinkTransportRelease {
       if (ReferenceEquals(current, ClosedMavLinkTransport.Instance)) {
         release = _release;
       } else {
-        release = ReferenceEquals(_stream, current) ? _release : null;
+        release = _stream == current ? _release : null;
       }
     }
     if (release == null) {

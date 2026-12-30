@@ -302,7 +302,6 @@ public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
   [RelayCommand]
-  [Obsolete]
   private async Task ReadWaypoints() {
     if (!IsConnected) {
       Status = "Not connected.";

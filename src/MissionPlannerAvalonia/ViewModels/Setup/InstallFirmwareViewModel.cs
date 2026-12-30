@@ -135,17 +135,17 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     string? tempFile = null;
     try {
       var detected = await Task.Run(DetectBoard);
-      if (detected == null) {
+      if (detected is not { } board) {
         SetStatus("Could not detect a board. Plug the board in over USB and try again.");
         return;
       }
 
-      AppendLog($"Detected board id {detected.Value.BoardId} (fw_maxsize={detected.Value.FwMaxSize}).");
+      AppendLog($"Detected board id {board.BoardId} (fw_maxsize={board.FwMaxSize}).");
 
       var info = await Task.Run(() => SelectFirmware(
-          tile.MavType, reltype, detected.Value.BoardId, detected.Value.FwMaxSize));
+          tile.MavType, reltype, board.BoardId, board.FwMaxSize));
       if (info?.Url == null) {
-        SetStatus($"No {reltype} {tile.DisplayName} firmware found for this board (id {detected.Value.BoardId}).");
+        SetStatus($"No {reltype} {tile.DisplayName} firmware found for this board (id {board.BoardId}).");
         return;
       }
 

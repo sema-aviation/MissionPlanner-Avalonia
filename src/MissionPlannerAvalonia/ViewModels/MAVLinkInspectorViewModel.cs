@@ -124,7 +124,7 @@ public partial class MAVLinkInspectorViewModel : ViewModelBase, IDisposable {
           if (field.Name == "time_unix_usec" && value is ulong usec) {
             var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             try {
-              value = epoch.AddMilliseconds(usec / 1000);
+              value = epoch.AddMilliseconds(usec / 1000.0);
             } catch {
             }
           }

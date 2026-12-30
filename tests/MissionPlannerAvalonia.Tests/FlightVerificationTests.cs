@@ -51,8 +51,9 @@ public class FlightVerificationTests {
     // Read real attitude curve and row table without crashing.
     if (vm.MessageTypes.Contains("ATT")) {
       var curve = vm.ReadCurve("ATT", "Roll");
-      Assert.NotNull(curve);
-      Assert.True(curve!.Value.xs.Count > 100, $"Expected >100 ATT.Roll points, got {curve.Value.xs.Count}");
+      Assert.True(curve.HasValue);
+      var c = curve.GetValueOrDefault();
+      Assert.True(c.xs.Count > 100, $"Expected >100 ATT.Roll points, got {c.xs.Count}");
       var (cols, rows) = vm.ReadRows("ATT");
       Assert.NotEmpty(cols);
       Assert.True(rows.Count > 100);

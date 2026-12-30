@@ -387,9 +387,10 @@ public class AuditRegressionTests {
     // Round-trip unpack restores Home and user waypoints in feet.
     var (home, unpacked) = FlightPlannerViewModel.UnpackDownloadedMission(
         MAVLink.MAV_MISSION_TYPE.MISSION, uploaded, feetPerMeter);
-    Assert.NotNull(home);
-    Assert.Equal(41.0, home!.Value.Lat, 5);
-    Assert.Equal(328.084, home.Value.Alt, 1);
+    Assert.True(home.HasValue);
+    var h = home.GetValueOrDefault();
+    Assert.Equal(41.0, h.Lat, 5);
+    Assert.Equal(328.084, h.Alt, 1);
     Assert.Equal(2, unpacked.Count);
     Assert.Equal((ushort)MAVLink.MAV_CMD.TAKEOFF, unpacked[0].Command);
     Assert.Equal(328.084, unpacked[0].Alt, 1);
