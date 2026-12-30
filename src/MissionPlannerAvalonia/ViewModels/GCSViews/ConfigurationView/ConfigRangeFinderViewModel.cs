@@ -79,15 +79,16 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IBackstageLifec
 
   [RelayCommand]
   [Obsolete]
-  private void TeraRangerPreset() {
+  private async System.Threading.Tasks.Task TeraRangerPreset() {
     if (comPort.BaseStream?.IsOpen != true) {
       PresetStatus = "offline";
       return;
     }
     try {
-
-      comPort.setParam("RNGFND1_MAX_CM", 100);
-      comPort.setParam("RNGFND1_MIN_CM", 20);
+      await AppState.RunMavCommandAsync(() => {
+        comPort.setParam("RNGFND1_MAX_CM", 100);
+        comPort.setParam("RNGFND1_MIN_CM", 20);
+      });
       Min.Reload();
       Max.Reload();
       PresetStatus = "✓";

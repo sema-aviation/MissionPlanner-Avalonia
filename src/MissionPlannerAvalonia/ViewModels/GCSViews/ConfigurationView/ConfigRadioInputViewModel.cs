@@ -166,20 +166,21 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecy
   }
 
   [RelayCommand]
-  private void BindDsm2() => Bind(0);
+  private Task BindDsm2() => BindAsync(0);
   [RelayCommand]
-  private void BindDsmX() => Bind(1);
+  private Task BindDsmX() => BindAsync(1);
   [RelayCommand]
-  private void BindDsm8() => Bind(2);
+  private Task BindDsm8() => BindAsync(2);
 
-  private void Bind(int dsmType) {
+  private async Task BindAsync(int dsmType) {
     if (!IsConnected) {
       Status = "Not connected — cannot bind.";
       return;
     }
     try {
-      _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid,
-          MAVLink.MAV_CMD.START_RX_PAIR, 0, dsmType, 0, 0, 0, 0, 0);
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid,
+              MAVLink.MAV_CMD.START_RX_PAIR, 0, dsmType, 0, 0, 0, 0, 0));
       Status = "Put the transmitter in bind mode — receiver is waiting.";
     } catch {
       Status = "Error binding receiver.";

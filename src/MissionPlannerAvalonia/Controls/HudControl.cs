@@ -374,8 +374,13 @@ public class HudControl : Control {
   };
   private static readonly IBrush _tape = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0));
   private static readonly IBrush _tapeBoxBrush = new SolidColorBrush(Color.FromArgb(210, 0, 0, 0));
+  private static readonly IBrush _headingBoxFill = new SolidColorBrush(Color.FromArgb(220, 255, 255, 255));
   private static readonly IBrush _reticleBrush = new SolidColorBrush(Color.FromArgb(220, 255, 0, 0));
+  private static readonly Pen _blackPen2 = new(Brushes.Black, 2);
+  private static readonly Pen _greenPen2 = new(Brushes.Green, 2);
+  private static readonly Pen _greenDimPen2 = new(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 2);
   private static readonly Pen _greenPen4 = new(Brushes.Green, 4);
+  private static readonly Pen _greenPen6 = new(Brushes.Green, 6);
   private static readonly Pen _greenDimPen4 = new(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 4);
   private static readonly int[] _rollArcAngles = { -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60 };
 
@@ -386,6 +391,11 @@ public class HudControl : Control {
   private bool _overlayEnabled = true;
   private Pen? _cachedReticlePen;
   private double _cachedReticleWidth;
+  private bool _attached;
+
+  private readonly System.Collections.Generic.Dictionary<(string Text, int SizeTenths, IBrush Brush), FormattedText>
+      _textCache = new();
+  private const int _maxTextCacheEntries = 512;
 
   private readonly DispatcherTimer _ease;
   private double _eRoll, _ePitch, _eYaw, _eAlt, _eAs, _eGs, _eVs;
@@ -399,6 +409,7 @@ public class HudControl : Control {
 
   protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) {
     base.OnAttachedToVisualTree(e);
+    _attached = true;
     AppState.PlannerSettingChanged += OnPlannerSettingChanged;
     ApplyPlannerSettings();
     _ease.Start();
@@ -406,6 +417,7 @@ public class HudControl : Control {
 
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) {
     base.OnDetachedFromVisualTree(e);
+    _attached = false;
     AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
     _ease.Stop();
   }
@@ -436,6 +448,7 @@ public class HudControl : Control {
       _whitePen = new Pen(brush, 1.5);
       _thinPen = new Pen(brush, 1);
       _whitePen4 = new Pen(brush, 4);
+      _textCache.Clear();
       bool slow = s.GetBoolean("SlowMachine", false);
       _ease.Interval = TimeSpan.FromMilliseconds(slow ? 50 : 16);
     } catch {
@@ -478,6 +491,8 @@ public class HudControl : Control {
     moving |= Approach(ref _eVs, vs, k);
     if (moving) {
       InvalidateVisual();
+    } else {
+      _ease.Stop();
     }
   }
 
@@ -577,6 +592,15 @@ public class HudControl : Control {
     base.OnPropertyChanged(change);
     if (change.Property == ModeProperty) {
       _modeChanged = DateTime.Now;
+    } else if (_attached && !_ease.IsEnabled && (
+        change.Property == RollProperty
+        || change.Property == PitchProperty
+        || change.Property == YawProperty
+        || change.Property == AltProperty
+        || change.Property == AirSpeedProperty
+        || change.Property == GroundSpeedProperty
+        || change.Property == VerticalSpeedProperty)) {
+      _ease.Start();
     }
   }
 
@@ -795,7 +819,7 @@ public class HudControl : Control {
       double yaw, double navBearing) {
     var bg = new Rect(0, 0, w, headH);
     ctx.FillRectangle(_tape, bg);
-    ctx.DrawRectangle(null, new Pen(Brushes.Black, 2), bg);
+    ctx.DrawRectangle(null, _blackPen2, bg);
     double space = (w - 10) / 120.0;
     int yawi = (int)Math.Round(yaw);
     for (int d = -60; d <= 60; d++) {
@@ -825,13 +849,13 @@ public class HudControl : Control {
       double delta = ((navBearing - yaw + 540) % 360) - 180;
       if (Math.Abs(delta) >= 4 && Math.Abs(delta) <= 60) {
         double nx = w / 2 + delta * space;
-        ctx.DrawLine(new Pen(Brushes.Green, 6), new Point(nx, 0), new Point(nx, headH));
+        ctx.DrawLine(_greenPen6, new Point(nx, 0), new Point(nx, headH));
       }
     }
 
     double bw = fontsize * 2.6;
     var box = new Rect(w / 2 - bw / 2, 0, bw, headH);
-    ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)), box);
+    ctx.FillRectangle(_headingBoxFill, box);
     DrawText(ctx, yawi.ToString("000"), new Point(w / 2 - fontsize, headH / 2 - fontsize / 2),
         fontsize, Brushes.Black);
   }
@@ -842,8 +866,8 @@ public class HudControl : Control {
     double xtrack = Math.Clamp(XTrackError, -40, 40);
     double loc = xtrack / 20.0 * xtspace;
 
-    var green = new Pen(Brushes.Green, 2);
-    var greenFaint = new Pen(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 2);
+    var green = _greenPen2;
+    var greenFaint = _greenDimPen2;
     var white = _whitePen;
     double top = headH + 5;
     double bot = headH + h / 10;
@@ -1046,14 +1070,27 @@ public class HudControl : Control {
   }
 
   private FormattedText MakeText(string? text, double size, IBrush? brush) {
-    return new FormattedText(
-        text ?? "",
+    string safeText = text ?? "";
+    double safeSize = double.IsFinite(size) && size > 1 ? size : 10;
+    int sizeTenths = (int)Math.Round(safeSize * 10);
+    var resolvedBrush = brush ?? _textBrush;
+    var key = (safeText, sizeTenths, resolvedBrush);
+    if (_textCache.TryGetValue(key, out var cached)) {
+      return cached;
+    }
+    if (_textCache.Count >= _maxTextCacheEntries) {
+      _textCache.Clear();
+    }
+    var ft = new FormattedText(
+        safeText,
         CultureInfo.InvariantCulture,
         FlowDirection.LeftToRight,
         Typeface.Default,
-        double.IsFinite(size) && size > 1 ? size : 10,
-        brush ?? _textBrush
+        sizeTenths / 10.0,
+        resolvedBrush
     );
+    _textCache[key] = ft;
+    return ft;
   }
 
   protected override void OnPointerPressed(PointerPressedEventArgs e) {
