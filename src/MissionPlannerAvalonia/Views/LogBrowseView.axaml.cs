@@ -223,19 +223,26 @@ public partial class LogBrowseView : UserControl {
     vm.Status = $"{type}: {marks.Count} markers.";
   }
 
-  private void OnGridToggle(object? sender, RoutedEventArgs e) {
+  private async void OnGridToggle(object? sender, RoutedEventArgs e) {
     if (GridToggle.IsChecked == true && Vm is { SelectedType: { } type } vm) {
-      var (columns, rows) = vm.ReadRows(type);
-      _gridColumns = columns;
-      RowsGrid.Columns.Clear();
-      for (int c = 0; c < columns.Count; c++) {
-        int idx = c;
-        RowsGrid.Columns.Add(new DataGridTextColumn {
-          Header = columns[c],
-          Binding = new Avalonia.Data.Binding($"[{idx}]"),
-        });
+      vm.Busy = true;
+      try {
+        var (columns, rows) = await Task.Run(() => vm.ReadRows(type));
+        _gridColumns = columns;
+        RowsGrid.Columns.Clear();
+        for (int c = 0; c < columns.Count; c++) {
+          int idx = c;
+          RowsGrid.Columns.Add(new DataGridTextColumn {
+            Header = columns[c],
+            Binding = new Avalonia.Data.Binding($"[{idx}]"),
+          });
+        }
+        RowsGrid.ItemsSource = rows;
+      } catch (Exception ex) {
+        vm.Status = $"Failed to load rows: {ex.Message}";
+      } finally {
+        vm.Busy = false;
       }
-      RowsGrid.ItemsSource = rows;
     }
   }
 
@@ -247,8 +254,8 @@ public partial class LogBrowseView : UserControl {
     if (outp is null) {
       return;
     }
-    var (columns, rows) = vm.ReadRows(type);
     await RunExportAsync(vm, "CSV", () => {
+      var (columns, rows) = vm.ReadRows(type);
       using var w = new StreamWriter(outp);
       w.WriteLine(string.Join(",", columns));
       foreach (var r in rows) {
@@ -269,7 +276,7 @@ public partial class LogBrowseView : UserControl {
           AllowMultiple = false,
           FileTypeFilter = new[]
             {
-                    new FilePickerFileType("Logs") { Patterns = new[] { "*.tlog", "*.bin", "*.log" } },
+                    new FilePickerFileType("Logs") { Patterns = new[] { "*.tlog", "*.TLOG", "*.bin", "*.BIN", "*.log", "*.LOG" } },
             },
         }
     );

@@ -129,10 +129,27 @@ public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
     return true;
   }
 
+  private int _lastMessageCount = -1;
+
   private void PumpMessages() {
-    var sb = new StringBuilder();
-    _comPort.MAV.cs.messages.ForEach(x => sb.AppendLine(x.message));
-    Log = sb.ToString();
+    try {
+      var list = _comPort.MAV.cs.messages;
+      if (list is null) {
+        return;
+      }
+      var snapshot = list.ToArray();
+      if (snapshot.Length == _lastMessageCount) {
+        return;
+      }
+      _lastMessageCount = snapshot.Length;
+      var sb = new StringBuilder();
+      foreach (var item in snapshot) {
+        sb.AppendLine(item.message);
+      }
+      Log = sb.ToString();
+    } catch {
+      // Transient concurrent modification while SerialReaderLoop appends STATUSTEXT; retry next tick.
+    }
   }
 
   public void Dispose() {
