@@ -55,7 +55,11 @@ public sealed class MavLinkTransportRelease {
     ICommsSerial? current = link.BaseStream;
     Task<bool>? release;
     lock (_sync) {
-      release = ReferenceEquals(_stream, current) ? _release : null;
+      if (ReferenceEquals(current, ClosedMavLinkTransport.Instance)) {
+        release = _release;
+      } else {
+        release = ReferenceEquals(_stream, current) ? _release : null;
+      }
     }
     if (release == null) {
       if (!IsOpen(current)) {

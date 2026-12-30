@@ -12,9 +12,12 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
-public partial class SimulationViewModel : ViewModelBase {
+public partial class SimulationViewModel : ViewModelBase, IDisposable {
+  private const int _maxLogChars = 48_000;
   private readonly SitlLauncher _sitl = new();
   private readonly MAVLinkInterface _comPort = AppState.comPort;
+  private readonly ConnectionViewModel? _connection;
+  private bool _disposed;
 
   public event Action? RequestFlightData;
 
@@ -85,7 +88,8 @@ public partial class SimulationViewModel : ViewModelBase {
     "Latest (Dev)", "Beta", "Stable", "Skip Download",
   };
 
-  public SimulationViewModel() {
+  public SimulationViewModel(ConnectionViewModel? connection = null) {
+    _connection = connection;
     _sitl.Log += OnLog;
 
     try {
@@ -119,11 +123,21 @@ public partial class SimulationViewModel : ViewModelBase {
   public void SetHome(double lat, double lng) {
     HomeLat = lat;
     HomeLng = lng;
-    try {
-      HomeAlt = srtm.getAltitude(lat, lng).alt;
-    } catch {
-      HomeAlt = 0;
-    }
+    _ = Task.Run(() => {
+      double alt = 0;
+      try {
+        alt = srtm.getAltitude(lat, lng).alt;
+        if (!double.IsFinite(alt)) {
+          alt = 0;
+        }
+      } catch {
+      }
+      Dispatcher.UIThread.Post(() => {
+        if (Math.Abs(HomeLat - lat) < 1e-7 && Math.Abs(HomeLng - lng) < 1e-7) {
+          HomeAlt = alt;
+        }
+      });
+    });
   }
 
   private SitlVehicle SelectedVehicle =>
@@ -143,7 +157,11 @@ public partial class SimulationViewModel : ViewModelBase {
       HomeLat, HomeLng, HomeAlt, Heading);
 
   private void OnLog(string line) => Dispatcher.UIThread.Post(() => {
-    Log += line + "\n";
+    var next = Log + line + "\n";
+    if (next.Length > _maxLogChars) {
+      next = next[^_maxLogChars..];
+    }
+    Log = next;
     Status = line;
   });
 
@@ -206,6 +224,9 @@ public partial class SimulationViewModel : ViewModelBase {
   private bool CanStartStop() => !IsBusy && SitlSupported;
 
   private async Task<bool> ConnectAsync() {
+    if (_connection != null) {
+      return await _connection.ConnectTcpAsync("127.0.0.1", 5760, showDialog: false);
+    }
     if (_comPort.BaseStream?.IsOpen == true) {
       return true;
     }
@@ -227,9 +248,25 @@ public partial class SimulationViewModel : ViewModelBase {
   }
 
   private async Task DisconnectAsync() {
+    if (_connection != null) {
+      await _connection.DisconnectAsync(confirmArmed: false);
+      return;
+    }
     if (_comPort.BaseStream?.IsOpen == true) {
-      await Task.Run(() => _comPort.Close());
+      await AppState.TransportRelease.WaitForCurrentAsync(_comPort, TimeSpan.FromSeconds(2));
       AppState.RaiseConnectionChanged();
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _sitl.Log -= OnLog;
+    try {
+      _sitl.Stop();
+    } catch {
     }
   }
 }

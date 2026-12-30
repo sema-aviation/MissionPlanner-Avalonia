@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using MissionPlanner;
 using MissionPlanner.Comms;
@@ -9,9 +11,35 @@ using MissionPlanner.Utilities;
 namespace MissionPlannerAvalonia;
 
 public static class AppState {
+  public const string GcsSysIdSettingKey = "MAVLink_gcssysid";
+
   public static MAVLinkInterface comPort { get; } = new MAVLinkInterface();
 
   public static Services.MavLinkTransportRelease TransportRelease { get; } = new();
+
+  /// <summary>
+  /// Serializes ad-hoc parameter/command writes (e.g. ParamField, ConfigMount) so concurrent
+  /// background tasks do not collide on upstream MAVLinkInterface.giveComport.
+  /// </summary>
+  public static SemaphoreSlim MavCommandLock { get; } = new(1, 1);
+
+  public static async Task RunMavCommandAsync(Action action, CancellationToken ct = default) {
+    await MavCommandLock.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      await Task.Run(action, ct).ConfigureAwait(false);
+    } finally {
+      MavCommandLock.Release();
+    }
+  }
+
+  public static async Task<T> RunMavCommandAsync<T>(Func<T> func, CancellationToken ct = default) {
+    await MavCommandLock.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await Task.Run(func, ct).ConfigureAwait(false);
+    } finally {
+      MavCommandLock.Release();
+    }
+  }
 
   public static event Action? ConnectionChanged;
 
@@ -33,6 +61,14 @@ public static class AppState {
 
   static AppState() {
     Services.AppPaths.Initialize();
+
+    // Wire cross-platform Speech adapter to upstream MAVLinkInterface and CurrentState.
+    try {
+      Services.Speech.Enabled = Settings.Instance.GetBoolean("speechenable", false);
+    } catch {
+    }
+    MAVLinkInterface.Speech = Services.Speech.Adapter;
+    CurrentState.Speech = Services.Speech.Adapter;
 
     MAVLinkInterface.CreateIProgressReporterDialogue +=
         _ => new Services.ForwardingProgressReporter(ActiveConnectReporter);
@@ -67,7 +103,7 @@ public static class AppState {
         inputboxreturn.NotSet;
 
     try {
-      var gcsId = Settings.Instance.GetInt32("MAVLink_gcssysid", 255);
+      int gcsId = ReadGcsSysId();
       if (gcsId is >= 1 and <= 255) {
         MAVLinkInterface.gcssysid = (byte)gcsId;
       }
@@ -75,6 +111,34 @@ public static class AppState {
     }
 
     ApplyUnits();
+  }
+
+  public static int ReadGcsSysId() {
+    var s = Settings.Instance;
+    if (!string.IsNullOrWhiteSpace(s[GcsSysIdSettingKey])
+        && int.TryParse(s[GcsSysIdSettingKey], out int canonical)
+        && canonical is >= 1 and <= 255) {
+      return canonical;
+    }
+    foreach (var legacy in new[] { "GCS_sysid", "gcsid" }) {
+      if (!string.IsNullOrWhiteSpace(s[legacy])
+          && int.TryParse(s[legacy], out int migrated)
+          && migrated is >= 1 and <= 255) {
+        s[GcsSysIdSettingKey] = migrated.ToString();
+        return migrated;
+      }
+    }
+    return 255;
+  }
+
+  public static int SetGcsSysId(int sysid) {
+    int clamped = sysid is >= 1 and <= 255 ? sysid : 255;
+    MAVLinkInterface.gcssysid = (byte)clamped;
+    try {
+      Settings.Instance[GcsSysIdSettingKey] = clamped.ToString();
+    } catch {
+    }
+    return clamped;
   }
 
   private static global::System.CustomMessageBox.DialogResult OnUpstreamMessageBox(
@@ -87,26 +151,33 @@ public static class AppState {
     try {
       if (Services.Dialogs.Owner == null) {
         Trace.WriteLine($"[UpstreamMessageBox] {caption}: {text}");
-        return global::System.CustomMessageBox.DialogResult.OK;
+        return buttons == global::System.CustomMessageBox.MessageBoxButtons.YesNo
+            ? global::System.CustomMessageBox.DialogResult.No
+            : global::System.CustomMessageBox.DialogResult.OK;
       }
 
       if (Dispatcher.UIThread.CheckAccess()) {
+        // Cannot block the UI thread synchronously to await a modal confirmation;
+        // fail safe (No) for YesNo prompts so destructive upstream confirmations never auto-accept.
         _ = Services.Dialogs.Alert(
             string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
             text ?? "");
-        return global::System.CustomMessageBox.DialogResult.OK;
+        return buttons == global::System.CustomMessageBox.MessageBoxButtons.YesNo
+            ? global::System.CustomMessageBox.DialogResult.No
+            : global::System.CustomMessageBox.DialogResult.OK;
       }
 
       if (buttons == global::System.CustomMessageBox.MessageBoxButtons.YesNo) {
-        bool ok = Dispatcher.UIThread
-            .InvokeAsync(() => Services.Dialogs.Confirm(
-                string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
-                text ?? ""))
-            .GetAwaiter()
-            .GetResult();
-        return ok
-            ? global::System.CustomMessageBox.DialogResult.Yes
-            : global::System.CustomMessageBox.DialogResult.No;
+        var confirmTask = Dispatcher.UIThread.InvokeAsync(() => Services.Dialogs.Confirm(
+            string.IsNullOrWhiteSpace(caption) ? "Mission Planner" : caption,
+            text ?? ""));
+        // Bounded wait prevents permanent deadlock if a caller ever joins on the UI thread.
+        if (confirmTask.Wait(TimeSpan.FromSeconds(60))) {
+          return confirmTask.Result
+              ? global::System.CustomMessageBox.DialogResult.Yes
+              : global::System.CustomMessageBox.DialogResult.No;
+        }
+        return global::System.CustomMessageBox.DialogResult.No;
       }
 
       Dispatcher.UIThread.Post(() =>
@@ -115,7 +186,9 @@ public static class AppState {
               text ?? ""));
       return global::System.CustomMessageBox.DialogResult.OK;
     } catch {
-      return global::System.CustomMessageBox.DialogResult.OK;
+      return buttons == global::System.CustomMessageBox.MessageBoxButtons.YesNo
+          ? global::System.CustomMessageBox.DialogResult.No
+          : global::System.CustomMessageBox.DialogResult.OK;
     }
   }
 

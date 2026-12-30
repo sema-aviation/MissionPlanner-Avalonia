@@ -146,7 +146,7 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
 
   private void RefreshPorts() {
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().Distinct()) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 
@@ -401,8 +401,18 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
   }
 
   private void StopLoop() {
-    _loopCts?.Cancel();
+    var old = _loopCts;
     _loopCts = null;
+    if (old != null) {
+      try {
+        old.Cancel();
+      } catch {
+      }
+      try {
+        old.Dispose();
+      } catch {
+      }
+    }
   }
 
   private void LoadSettings() {
@@ -654,12 +664,12 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
     private int _currenttilt = 1500;
 
     public override bool PanReverse {
-      get => _panReverse == 1;
+      get => _panReverse == -1;
       set => _panReverse = value ? -1 : 1;
     }
 
     public override bool TiltReverse {
-      get => _tiltReverse == 1;
+      get => _tiltReverse == -1;
       set => _tiltReverse = value ? -1 : 1;
     }
 
@@ -705,12 +715,12 @@ public partial class AntennaTrackerUIViewModel : ViewModelBase, IDisposable {
     private int _currenttilt = 1500;
 
     public override bool PanReverse {
-      get => _panReverse == 1;
+      get => _panReverse == -1;
       set => _panReverse = value ? -1 : 1;
     }
 
     public override bool TiltReverse {
-      get => _tiltReverse == 1;
+      get => _tiltReverse == -1;
       set => _tiltReverse = value ? -1 : 1;
     }
 

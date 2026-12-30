@@ -272,7 +272,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     SetStatus("Scanning comports for the bootloader…");
 
     while (DateTime.Now < deadline) {
-      foreach (var port in SerialPort.GetPortNames()) {
+      foreach (var port in Services.SerialPortDiscovery.GetPorts()) {
         Uploader up;
         try {
           up = new Uploader(port, 115200);
@@ -329,7 +329,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     SetStatus("Scanning comports for bootloader…");
 
     while (DateTime.Now < deadline) {
-      var ports = SerialPort.GetPortNames();
+      var ports = Services.SerialPortDiscovery.GetPorts();
       Uploader? found = null;
 
       foreach (var port in ports) {
@@ -418,7 +418,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
   }
 
   private void AttemptRebootToBootloader() {
-    var ports = SerialPort.GetPortNames();
+    var ports = Services.SerialPortDiscovery.GetPorts();
     var tasks = new List<Task<bool>>();
 
     foreach (var port in ports) {
@@ -474,17 +474,15 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
   private void OnUploaderLog(string message, int level) => AppendLog(message);
 
-  private static void OpenUrl(string url) {
-    try {
-      Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-    } catch {
-    }
-  }
+  private static void OpenUrl(string url) => Services.Dialogs.OpenUrl(url);
 
   private void SetStatus(string status) => Dispatcher.UIThread.Post(() => Status = status);
 
   private void SetProgress(double value) => Dispatcher.UIThread.Post(() => Progress = value);
 
   private void AppendLog(string line) =>
-    Dispatcher.UIThread.Post(() => Log += line + Environment.NewLine);
+    Dispatcher.UIThread.Post(() => {
+      var next = Log + line + Environment.NewLine;
+      Log = next.Length > 48_000 ? next[^48_000..] : next;
+    });
 }

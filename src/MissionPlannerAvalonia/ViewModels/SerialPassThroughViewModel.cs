@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -74,7 +75,7 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
   private void RefreshPorts() {
     var sel = SelectedPort;
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().Distinct()) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 
@@ -84,7 +85,7 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void ToggleConnect() {
+  private async Task ToggleConnect() {
     if (IsRunning) {
       Stop();
       return;
@@ -95,9 +96,11 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    string port = SelectedPort;
+    int baud = SelectedBaud;
     try {
       ICommsSerial inner;
-      switch (SelectedPort) {
+      switch (port) {
         case "TCP Host - 14550": {
             var tcp = new TcpSerial();
             _stream = new CountingCommsSerial(tcp);
@@ -112,26 +115,36 @@ public partial class SerialPassThroughViewModel : ViewModelBase, IDisposable {
           }
 
         case "UDP Host - 14550": {
-            var udp = new UdpSerial { Port = "14550" };
-            udp.client = new UdpClient(14550);
-            inner = udp;
-            break;
+            // Use outbound UdpSerialConnect instead of blocking UdpSerial.Open() (which waits
+            // indefinitely for inbound packets before returning).
+            var udp = new UdpSerialConnect();
+            var wrappedUdp = new CountingCommsSerial(udp);
+            Status = $"Opening {port}…";
+            await Task.Run(() => udp.Open("127.0.0.1", "14550"));
+            _stream = wrappedUdp;
+            _comPort.MirrorStream = _stream;
+            _comPort.MirrorStreamWrite = AllowWriteBack;
+            ConnectButtonText = "Stop";
+            Status = $"Mirroring on {port}.";
+            return;
           }
 
         default:
-          inner = new SerialPort { PortName = SelectedPort, BaudRate = SelectedBaud };
+          inner = new SerialPort { PortName = port, BaudRate = baud };
           break;
       }
 
-      inner.BaudRate = SelectedBaud;
-      _stream = new CountingCommsSerial(inner);
-      _stream.Open();
+      inner.BaudRate = baud;
+      var wrapped = new CountingCommsSerial(inner);
+      Status = $"Opening {port}…";
+      await Task.Run(() => wrapped.Open());
+      _stream = wrapped;
 
       _comPort.MirrorStream = _stream;
       _comPort.MirrorStreamWrite = AllowWriteBack;
 
       ConnectButtonText = "Stop";
-      Status = $"Mirroring on {SelectedPort}.";
+      Status = $"Mirroring on {port}.";
     } catch (Exception ex) {
       Stop();
       Status = "Error connecting: " + ex.Message;

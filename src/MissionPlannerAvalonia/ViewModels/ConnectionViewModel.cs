@@ -21,7 +21,7 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
   private readonly object _readerSync = new();
   private readonly object _logSync = new();
   private long _readerGeneration;
-  private bool _connecting;
+  private volatile bool _connecting;
   private bool _disposed;
 
   public ObservableCollection<string> Ports { get; } = new();
@@ -51,7 +51,23 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
 
   partial void OnReadOnlyChanged(bool value) => _comPort.ReadOnly = value;
 
+  partial void OnSelectedBaudChanged(int value) {
+    if (value > 0) {
+      try {
+        Settings.Instance["baudrate"] = value.ToString();
+      } catch {
+      }
+    }
+  }
+
   public ConnectionViewModel() {
+    try {
+      int savedBaud = Settings.Instance.GetInt32("baudrate", 115200);
+      if (Bauds.Contains(savedBaud)) {
+        _selectedBaud = savedBaud;
+      }
+    } catch {
+    }
     _comPort.Progress += OnProgress;
     RefreshPorts();
   }
@@ -69,21 +85,29 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       _readerCts = cts;
     }
 
-    _ = Task.Run(() => {
-      try {
-        foreach (var mav in _comPort.MAVlist.ToArray()) {
-          mav.cs.rateattitude = 4;
-          mav.cs.rateposition = 2;
-          mav.cs.ratestatus = 2;
-          mav.cs.ratesensors = 2;
-          mav.cs.raterc = 2;
-        }
-        RequestStreams();
-      } catch {
-      }
-      return SerialReaderLoop(cts, gen);
-    });
+    _ = Task.Run(() => SerialReaderLoop(cts, gen));
   }
+
+  private void ApplyConfiguredStreamRates() {
+    try {
+      var s = Settings.Instance;
+      int att = ClampRate(s.GetInt32("CMB_rateattitude", 4));
+      int pos = ClampRate(s.GetInt32("CMB_rateposition", 2));
+      int status = ClampRate(s.GetInt32("CMB_ratestatus", 2));
+      int sensors = ClampRate(s.GetInt32("CMB_ratesensors", 2));
+      int rc = ClampRate(s.GetInt32("CMB_raterc", 2));
+      foreach (var mav in _comPort.MAVlist.ToArray()) {
+        mav.cs.rateattitude = att;
+        mav.cs.rateposition = pos;
+        mav.cs.ratestatus = status;
+        mav.cs.ratesensors = sensors;
+        mav.cs.raterc = rc;
+      }
+    } catch {
+    }
+  }
+
+  private static int ClampRate(int rate) => Math.Clamp(rate, -1, 50);
 
   private void RequestStreams() {
     try {
@@ -134,11 +158,22 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     var ct = cts.Token;
     var lastHeartbeat = DateTime.MinValue;
     var lastSettingsUpdate = DateTime.MinValue;
+    var lastVersionRetry = DateTime.MinValue;
+    int versionRetries = 0;
     int consecutiveErrors = 0;
     int consecutiveHeartbeatErrors = 0;
 
     while (!ct.IsCancellationRequested) {
+      bool isConnecting = _connecting;
       if (!IsStreamOpenSafe(_comPort.BaseStream)) {
+        if (isConnecting) {
+          try {
+            await Task.Delay(20, ct).ConfigureAwait(false);
+          } catch (OperationCanceledException) {
+            break;
+          }
+          continue;
+        }
         HandleLinkLost(generation);
         break;
       }
@@ -163,30 +198,53 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
           }
 
           var now = DateTime.UtcNow;
-          if (readAny || (now - lastSettingsUpdate).TotalMilliseconds >= 50) {
+          if (!isConnecting && (readAny || (now - lastSettingsUpdate).TotalMilliseconds >= 50)) {
             lastSettingsUpdate = now;
             foreach (var mav in _comPort.MAVlist.ToArray()) {
               mav.cs.UpdateCurrentSettings(null, false, _comPort, mav);
             }
           }
 
-          if ((now - lastHeartbeat).TotalSeconds >= 1) {
-            lastHeartbeat = now;
-            if (SendHeartbeat()) {
-              consecutiveHeartbeatErrors = 0;
-            } else if (++consecutiveHeartbeatErrors >= 3) {
-              HandleLinkLost(generation);
-              break;
+          // Retry AUTOPILOT_VERSION if initial connect missed capabilities (enables FTP / MISSION_INT).
+          if (!isConnecting && versionRetries < 3
+              && (now - lastVersionRetry).TotalSeconds >= 5
+              && _comPort.MAV?.cs?.capabilities == 0) {
+            lastVersionRetry = now;
+            versionRetries++;
+            try {
+              _comPort.getVersion(_comPort.MAV.sysid, _comPort.MAV.compid, false);
+            } catch {
             }
           }
         }
 
+        // Send GCS heartbeats even while giveComport == true (slow param/mission/log transfers)
+        // so ArduPilot FS_GCS_ENABLE does not trigger mid-transfer.
+        var hbNow = DateTime.UtcNow;
+        if (!isConnecting && (hbNow - lastHeartbeat).TotalSeconds >= 1) {
+          lastHeartbeat = hbNow;
+          if (!ShouldSendHeartbeat() || SendHeartbeat()) {
+            consecutiveHeartbeatErrors = 0;
+          } else if (!_comPort.giveComport && ++consecutiveHeartbeatErrors >= 3) {
+            HandleLinkLost(generation);
+            break;
+          }
+        }
+
         consecutiveErrors = 0;
-        int delayMs = _comPort.giveComport ? 50 : (readAny ? 2 : 15);
+        int delayMs = _comPort.giveComport ? 25 : (readAny ? 2 : 15);
         await Task.Delay(delayMs, ct).ConfigureAwait(false);
       } catch (OperationCanceledException) {
         break;
       } catch {
+        if (isConnecting) {
+          try {
+            await Task.Delay(25, ct).ConfigureAwait(false);
+          } catch (OperationCanceledException) {
+            break;
+          }
+          continue;
+        }
         if (++consecutiveErrors >= 5) {
           HandleLinkLost(generation);
           break;
@@ -197,6 +255,14 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
           break;
         }
       }
+    }
+  }
+
+  private static bool ShouldSendHeartbeat() {
+    try {
+      return Settings.Instance.GetBoolean("CHK_GCSheartbeat", true);
+    } catch {
+      return true;
     }
   }
 
@@ -255,11 +321,8 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     var cur = SelectedPort;
     Ports.Clear();
     Ports.Add("AUTO");
-    try {
-      foreach (var p in DedupePorts(SerialPort.GetPortNames())) {
-        Ports.Add(p);
-      }
-    } catch {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
+      Ports.Add(p);
     }
     foreach (var net in new[] { "TCP", "UDP", "UDPCl", "WS" }) {
       Ports.Add(net);
@@ -268,35 +331,8 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     SelectedPort = Ports.Contains(cur ?? "") ? cur : Ports.FirstOrDefault(p => p != "AUTO");
   }
 
-  private static readonly string[] _internalPorts = { "Bluetooth-Incoming-Port", "debug-console" };
-
-  internal static IEnumerable<string> DedupePorts(string[] names) {
-    var all = names.Distinct()
-        .Where(n => !_internalPorts.Any(p => n.Contains(p, StringComparison.OrdinalIgnoreCase)))
-        .ToList();
-    var cuDevices = new HashSet<string>(
-        all.Where(n => n.Contains("/cu.")).Select(n => n.Replace("/cu.", "/tty.")));
-    var filtered = all.Where(n => !cuDevices.Contains(n)).ToList();
-
-    if (OperatingSystem.IsLinux()) {
-      var resolvedTargets = new HashSet<string>(
-          filtered.Where(n => !n.StartsWith("/dev/serial/by-id/", StringComparison.Ordinal)),
-          StringComparer.Ordinal);
-      filtered = filtered.Where(n => {
-        if (!n.StartsWith("/dev/serial/by-id/", StringComparison.Ordinal)) {
-          return true;
-        }
-        try {
-          var target = new FileInfo(n).ResolveLinkTarget(returnFinalTarget: true)?.FullName;
-          return string.IsNullOrEmpty(target) || !resolvedTargets.Contains(target);
-        } catch {
-          return true;
-        }
-      }).ToList();
-    }
-
-    return filtered.OrderBy(n => n, StringComparer.Ordinal);
-  }
+  internal static IEnumerable<string> DedupePorts(string[] names) =>
+      Services.SerialPortDiscovery.DedupePorts(names);
 
   private void OpenLogs() {
     lock (_logSync) {
@@ -353,6 +389,47 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     }
   }
 
+  public async Task<bool> DisconnectAsync(bool confirmArmed = true) {
+    if (!IsStreamOpenSafe(_comPort.BaseStream)) {
+      StopReader();
+      CloseLogs();
+      IsConnected = false;
+      ConnectText = "CONNECT";
+      return true;
+    }
+
+    if (confirmArmed && _comPort.MAV?.cs?.armed == true) {
+      bool confirm = await Services.Dialogs.Confirm(
+          "Disconnect while armed?",
+          "The vehicle is currently ARMED. Disconnect telemetry link anyway?");
+      if (!confirm) {
+        return false;
+      }
+    }
+
+    StopReader();
+    await AppState.TransportRelease.WaitForCurrentAsync(_comPort, TimeSpan.FromSeconds(2));
+    CloseLogs();
+    IsConnected = false;
+    ConnectText = "CONNECT";
+    Status = "Disconnected.";
+    AppState.RaiseConnectionChanged();
+    return true;
+  }
+
+  public async Task<bool> ConnectTcpAsync(string host, int port, bool showDialog = false) {
+    if (_connecting) {
+      return false;
+    }
+    if (IsStreamOpenSafe(_comPort.BaseStream)) {
+      return true;
+    }
+
+    Store("TCP_host", host);
+    Store("TCP_port", port.ToString());
+    return await ConnectStreamAsync(new TcpSerial(), $"TCP {host}:{port}", showDialog);
+  }
+
   [RelayCommand]
   private async Task ToggleConnect() {
     if (_connecting) {
@@ -360,22 +437,7 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
     }
 
     if (IsStreamOpenSafe(_comPort.BaseStream)) {
-      if (_comPort.MAV?.cs?.armed == true) {
-        bool confirm = await Services.Dialogs.Confirm(
-            "Disconnect while armed?",
-            "The vehicle is currently ARMED. Disconnect telemetry link anyway?");
-        if (!confirm) {
-          return;
-        }
-      }
-
-      StopReader();
-      await AppState.TransportRelease.WaitForCurrentAsync(_comPort, TimeSpan.FromSeconds(2));
-      CloseLogs();
-      IsConnected = false;
-      ConnectText = "CONNECT";
-      Status = "Disconnected.";
-      AppState.RaiseConnectionChanged();
+      await DisconnectAsync(confirmArmed: true);
       return;
     }
 
@@ -385,41 +447,65 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    ICommsSerial? stream = await BuildStreamAsync(sel);
+    if (stream == null) {
+      Status = "";
+      return;
+    }
+
+    await ConnectStreamAsync(stream, sel, showDialog: true);
+  }
+
+  private async Task<bool> ConnectStreamAsync(
+      ICommsSerial stream, string label, bool showDialog) {
+    if (_connecting) {
+      return false;
+    }
+
     _connecting = true;
     Services.ProgressReporter? dlg = null;
     CancellationTokenRegistration cancelReg = default;
     try {
-      ICommsSerial? stream = await BuildStreamAsync(sel);
-      if (stream == null) {
-        Status = "";
-        return;
+      await AppState.TransportRelease.WaitForCurrentAsync(_comPort, TimeSpan.FromSeconds(1));
+
+      // Reset stale MAV states and playback flags before opening the new link.
+      try {
+        _comPort.logreadmode = false;
+        _comPort.logplaybackfile = null;
+        _comPort.MAVlist.Clear();
+        _comPort.MAV.cs.ResetInternals();
+      } catch {
       }
 
-      await AppState.TransportRelease.WaitForCurrentAsync(_comPort, TimeSpan.FromSeconds(1));
       _comPort.BaseStream = stream;
 
-      OpenLogs();
+      // Start the background packet reader BEFORE Open() (matching upstream MainV2) so
+      // getVersion(), DO_SEND_BANNER, and getParamListMavftp() receive packets during connect.
+      StartReader();
 
-      dlg = new Services.ProgressReporter("Connecting Mavlink");
-      _connectDialog = dlg;
-      AppState.ActiveConnectReporter = dlg;
-      dlg.Set(0, $"Connecting {sel}…");
+      if (showDialog) {
+        dlg = new Services.ProgressReporter("Connecting Mavlink");
+        _connectDialog = dlg;
+        AppState.ActiveConnectReporter = dlg;
+        dlg.Set(0, $"Connecting {label}…");
 
-      cancelReg = dlg.Token.Register(() => {
-        _ = AppState.TransportRelease.Begin(_comPort);
-        Dispatcher.UIThread.Post(() => {
-          IsConnected = false;
-          ConnectText = "CONNECT";
-          Status = "";
-          AppState.RaiseConnectionChanged();
+        cancelReg = dlg.Token.Register(() => {
+          StopReader();
+          _ = AppState.TransportRelease.Begin(_comPort);
+          Dispatcher.UIThread.Post(() => {
+            IsConnected = false;
+            ConnectText = "CONNECT";
+            Status = "";
+            AppState.RaiseConnectionChanged();
+          });
         });
-      });
-      dlg.Show2();
+        dlg.Show2();
+      }
 
       Exception? openError = null;
       try {
-        await Task.Run(() => _comPort.Open(getparams: false, skipconnectedcheck: true, showui: true));
-        if (IsStreamOpenSafe(_comPort.BaseStream) && !dlg.CancelRequested &&
+        await Task.Run(() => _comPort.Open(getparams: false, skipconnectedcheck: true, showui: showDialog));
+        if (IsStreamOpenSafe(_comPort.BaseStream) && dlg?.CancelRequested != true &&
             _comPort.MAV.compid != (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_PERIPHERAL) {
           await Task.Run(() => _comPort.getParamList());
         }
@@ -431,58 +517,83 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       AppState.ActiveConnectReporter = null;
       cancelReg.Dispose();
 
-      if (dlg.CancelRequested) {
+      if (dlg?.CancelRequested == true) {
         dlg.MarkCompleted();
         dlg.Close();
+        StopReader();
         _ = AppState.TransportRelease.Begin(_comPort);
         CloseLogs();
         IsConnected = false;
         ConnectText = "CONNECT";
         Status = "";
         AppState.RaiseConnectionChanged();
-        return;
+        return false;
       }
 
       if (openError != null) {
-        dlg.MarkCompleted();
-        dlg.Close();
+        if (dlg != null) {
+          dlg.MarkCompleted();
+          dlg.Close();
+        }
+        StopReader();
         _ = AppState.TransportRelease.Begin(_comPort);
         CloseLogs();
         IsConnected = false;
+        ConnectText = "CONNECT";
         Status = "";
-        await Services.Dialogs.Alert("Connection error", openError.Message);
-        return;
+        if (showDialog) {
+          await Services.Dialogs.Alert("Connection error", openError.Message);
+        }
+        return false;
       }
 
-      IsConnected = IsStreamOpenSafe(_comPort.BaseStream);
-      ConnectText = IsConnected ? "DISCONNECT" : "CONNECT";
-      if (IsConnected) {
+      bool connected = IsStreamOpenSafe(_comPort.BaseStream);
+      IsConnected = connected;
+      ConnectText = connected ? "DISCONNECT" : "CONNECT";
+      if (connected) {
+        OpenLogs();
         Status = $"Connected. {_comPort.MAV.param.Count} params.";
-        StartReader();
 
         _ = Task.Run(() => {
+          ApplyConfiguredStreamRates();
+          RequestStreams();
           try {
             RawParamsViewModel.SaveSnapshot(_comPort);
           } catch {
           }
+          try {
+            var ver = _comPort.MAV?.cs?.version;
+            if (ver != null && ver.Major > 0) {
+              _ = ParameterMetaDataRepositoryAPMpdef.GetMetaDataVersioned(ver);
+            }
+          } catch {
+          }
         });
 
-        dlg.Set(100, Status);
-        dlg.MarkCompleted();
-        await Task.Delay(800);
-        dlg.Close();
+        if (dlg != null) {
+          dlg.Set(100, Status);
+          dlg.MarkCompleted();
+          await Task.Delay(800);
+          dlg.Close();
+        }
       } else {
-        string reason = !string.IsNullOrWhiteSpace(dlg.LastError)
-            ? dlg.LastError
-            : $"Could not connect on {sel}.";
-        dlg.MarkCompleted();
-        dlg.Close();
+        string reason = !string.IsNullOrWhiteSpace(dlg?.LastError)
+            ? dlg!.LastError
+            : $"Could not connect on {label}.";
+        if (dlg != null) {
+          dlg.MarkCompleted();
+          dlg.Close();
+        }
+        StopReader();
         _ = AppState.TransportRelease.Begin(_comPort);
         CloseLogs();
         Status = "";
-        await Services.Dialogs.Alert("Connection failed", reason);
+        if (showDialog) {
+          await Services.Dialogs.Alert("Connection failed", reason);
+        }
       }
       AppState.RaiseConnectionChanged();
+      return connected;
     } catch (Exception ex) {
       _connectDialog = null;
       AppState.ActiveConnectReporter = null;
@@ -491,11 +602,16 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
         dlg.MarkCompleted();
         dlg.Close();
       }
+      StopReader();
       _ = AppState.TransportRelease.Begin(_comPort);
       CloseLogs();
       Status = "";
       IsConnected = false;
-      await Services.Dialogs.Alert("Connection error", ex.Message);
+      ConnectText = "CONNECT";
+      if (showDialog) {
+        await Services.Dialogs.Alert("Connection error", ex.Message);
+      }
+      return false;
     } finally {
       _connecting = false;
     }
@@ -556,15 +672,74 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
   }
 
   private ICommsSerial? ScanForPort() {
-    try {
-      CommsSerialScan.Scan(false);
-      var deadline = DateTime.UtcNow.AddSeconds(20);
-      while (!CommsSerialScan.foundport && CommsSerialScan.run == 1 && DateTime.UtcNow < deadline) {
-        Thread.Sleep(300);
+    // Use filtered SerialPortDiscovery ports on background tasks (never upstream CommsSerialScan,
+    // which spawns foreground threads opening DCD-blocking /dev/tty.* devices on macOS).
+    var ports = Services.SerialPortDiscovery.GetPorts();
+    if (ports.Length == 0) {
+      return null;
+    }
+
+    int[] bauds = { 115200, 57600 };
+    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    var foundTcs = new TaskCompletionSource<ICommsSerial?>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+
+    var tasks = ports.Select(portName => Task.Run(() => {
+      foreach (int baud in bauds) {
+        if (cts.IsCancellationRequested) {
+          return;
+        }
+        SerialPort? sp = null;
+        try {
+          sp = new SerialPort {
+            PortName = portName,
+            BaudRate = baud,
+            ReadTimeout = 500,
+            WriteTimeout = 500,
+          };
+          sp.Open();
+          var deadline = DateTime.UtcNow.AddMilliseconds(1600);
+          var buf = new byte[256];
+          while (DateTime.UtcNow < deadline && !cts.IsCancellationRequested && sp.IsOpen) {
+            if (sp.BytesToRead > 0) {
+              int n = sp.Read(buf, 0, Math.Min(buf.Length, sp.BytesToRead));
+              for (int i = 0; i < n; i++) {
+                // MAVLink v1 (0xFE) or v2 (0xFD) start-of-frame marker.
+                if (buf[i] == 0xFE || buf[i] == 0xFD) {
+                  try {
+                    sp.Close();
+                  } catch {
+                  }
+                  if (foundTcs.TrySetResult(new SerialPort { PortName = portName, BaudRate = baud })) {
+                    cts.Cancel();
+                  }
+                  return;
+                }
+              }
+            } else {
+              Thread.Sleep(40);
+            }
+          }
+        } catch {
+        } finally {
+          try {
+            sp?.Close();
+          } catch {
+          }
+          try {
+            sp?.Dispose();
+          } catch {
+          }
+        }
       }
-      return CommsSerialScan.portinterface?.FirstOrDefault();
-    } finally {
-      CommsSerialScan.run = 0;
+    }, cts.Token)).ToArray();
+
+    try {
+      Task.WhenAll(tasks).ContinueWith(
+          _ => foundTcs.TrySetResult(null), TaskScheduler.Default);
+      return foundTcs.Task.Wait(TimeSpan.FromSeconds(13)) ? foundTcs.Task.Result : null;
+    } catch {
+      return null;
     }
   }
 

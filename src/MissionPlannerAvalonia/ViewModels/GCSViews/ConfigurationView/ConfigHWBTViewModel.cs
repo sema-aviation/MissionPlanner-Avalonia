@@ -62,7 +62,7 @@ public partial class ConfigHWBTViewModel : ViewModelBase {
 
   private void RefreshPorts() {
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().Distinct()) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 

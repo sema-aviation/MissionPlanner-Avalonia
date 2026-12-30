@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -85,7 +86,7 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
   private void RefreshPorts() {
     var sel = SelectedPort;
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().Distinct()) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 
@@ -101,7 +102,7 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
 
   [RelayCommand]
   [Obsolete]
-  private void ToggleConnect() {
+  private async Task ToggleConnect() {
     if (_run) {
       Stop();
       return;
@@ -118,10 +119,13 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
         return;
       }
 
+      string port = SelectedPort;
+      int baud = SelectedBaud;
       try {
-        _gps = new SerialPort { PortName = SelectedPort, BaudRate = SelectedBaud };
-        _gps.BaudRate = SelectedBaud;
-        _gps.Open();
+        var sp = new SerialPort { PortName = port, BaudRate = baud };
+        sp.BaudRate = baud;
+        await Task.Run(() => sp.Open());
+        _gps = sp;
       } catch (Exception ex) {
         Stop();
         Status = "Error opening GPS port: " + ex.Message;
@@ -242,21 +246,25 @@ public partial class FollowMeViewModel : ViewModelBase, IDisposable {
 
   private void Stop() {
     _run = false;
+    var gps = _gps;
+    _gps = null;
+    try {
+      if (gps != null && gps.IsOpen) {
+        gps.Close();
+      }
+    } catch {
+    }
+    try {
+      gps?.Dispose();
+    } catch {
+    }
+
     try {
       _thread?.Join(500);
     } catch {
     }
 
     _thread = null;
-
-    try {
-      if (_gps != null && _gps.IsOpen) {
-        _gps.Close();
-      }
-    } catch {
-    }
-
-    _gps = null;
     ConnectButtonText = "Start";
     Status = "Stopped.";
     OnPropertyChanged(nameof(IsRunning));

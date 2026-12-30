@@ -207,14 +207,85 @@
     <PropertyGroup>
       <_UpstreamSettingsSource>$(MSBuildProjectDirectory)/Settings.cs</_UpstreamSettingsSource>
       <_CompatibleSettingsSource>$(IntermediateOutputPath)Settings.AppPaths.g.cs</_CompatibleSettingsSource>
+      <_UpstreamPdefSource>$(MSBuildProjectDirectory)/ParameterMetaDataRepositoryAPMpdef.cs</_UpstreamPdefSource>
+      <_CompatiblePdefSource>$(IntermediateOutputPath)ParameterMetaDataRepositoryAPMpdef.Safe.g.cs</_CompatiblePdefSource>
     </PropertyGroup>
     <PatchMissionPlannerSettings SourceFile="$(_UpstreamSettingsSource)"
                                  DestinationFile="$(_CompatibleSettingsSource)" />
+    <PatchMissionPlannerParameterMetaData SourceFile="$(_UpstreamPdefSource)"
+                                          DestinationFile="$(_CompatiblePdefSource)" />
     <ItemGroup>
       <Compile Remove="Settings.cs" />
       <Compile Include="$(_CompatibleSettingsSource)" />
+      <Compile Remove="ParameterMetaDataRepositoryAPMpdef.cs" />
+      <Compile Include="$(_CompatiblePdefSource)" />
     </ItemGroup>
   </Target>
+
+  <!-- Upstream ParameterMetaDataRepositoryAPMpdef uses a plain Dictionary<string, XDocument>
+       that is cleared from a background download task while UI threads read/load it. -->
+  <UsingTask TaskName="PatchMissionPlannerParameterMetaData"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile).Replace("\r\n", "\n");
+        const string usingMarker = "using System.Collections.Generic;";
+        if (!source.Contains(usingMarker)) {
+          throw new InvalidOperationException("Could not locate imports in ParameterMetaDataRepositoryAPMpdef.cs.");
+        }
+        source = source.Replace(usingMarker,
+            "using System.Collections.Concurrent;\n" + usingMarker);
+
+        const string dictDecl =
+            "private static Dictionary<string,XDocument> _parameterMetaDataXML = new Dictionary<string, XDocument>();";
+        const string concDecl =
+            "private static ConcurrentDictionary<string, XDocument> _parameterMetaDataXML = new ConcurrentDictionary<string, XDocument>();";
+        if (!source.Contains(dictDecl)) {
+          throw new InvalidOperationException("Could not locate _parameterMetaDataXML in ParameterMetaDataRepositoryAPMpdef.cs.");
+        }
+        source = source.Replace(dictDecl, concDecl);
+
+        const string oldLookup =
+            "            if (_parameterMetaDataXML.ContainsKey(vechileType))\n"
+            + "            {\n"
+            + "                try\n"
+            + "                {\n"
+            + "                    var vechileKey = vechileType + \":\" + nodeKey;\n"
+            + "                    foreach (var paramfile in _parameterMetaDataXML[vechileType].Element(\"paramfile\").Elements())";
+        const string newLookup =
+            "            if (_parameterMetaDataXML.TryGetValue(vechileType, out var __mpDoc) && __mpDoc?.Element(\"paramfile\") != null)\n"
+            + "            {\n"
+            + "                try\n"
+            + "                {\n"
+            + "                    var vechileKey = vechileType + \":\" + nodeKey;\n"
+            + "                    foreach (var paramfile in __mpDoc.Element(\"paramfile\").Elements())";
+        if (!source.Contains(oldLookup)) {
+          throw new InvalidOperationException("Could not locate metadata lookup in ParameterMetaDataRepositoryAPMpdef.cs.");
+        }
+        source = source.Replace(oldLookup, newLookup);
+
+        const string oldVersionedCopy =
+            "if(_parameterMetaDataXML.ContainsKey(a + version.ToString()))\n"
+            + "                        _parameterMetaDataXML[veh] = _parameterMetaDataXML[a + version.ToString()];";
+        const string newVersionedCopy =
+            "if (_parameterMetaDataXML.TryGetValue(a + version.ToString(), out var __vdoc))\n"
+            + "                        _parameterMetaDataXML[veh] = __vdoc;";
+        if (source.Contains(oldVersionedCopy)) {
+          source = source.Replace(oldVersionedCopy, newVersionedCopy);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
 
   <!-- Disable upstream MAVState background paramcache timer: it spawns undisposed timers,
        uses mismatched locking on MAVLinkParamList, and risks cross-vehicle stale params. -->
@@ -246,20 +317,135 @@
     </Task>
   </UsingTask>
 
+  <!-- Patch upstream MAVList.Clear() to lock, dispose leaked MAVState/Proximity subscriptions,
+       and clear hiddenlist so reconnects never leak delegates or resurrect stale vehicles. -->
+  <UsingTask TaskName="PatchMissionPlannerMavList"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile).Replace("\r\n", "\n");
+        const string oldClear = "        public void Clear()\n        {\n            masterlist.Clear();\n        }";
+        const string newClear = @"        public void Clear()
+        {
+            lock (locker)
+            {
+                foreach (var mav in masterlist.Values)
+                {
+                    try { mav.Dispose(); } catch { }
+                }
+                foreach (var mav in hiddenlist.Values)
+                {
+                    try { mav.Dispose(); } catch { }
+                }
+                masterlist.Clear();
+                hiddenlist.Clear();
+                hiddenlist[0] = new MAVState(parent, 0, 0);
+            }
+        }";
+        if (!source.Contains(oldClear)) {
+          throw new InvalidOperationException("Could not locate MAVList.Clear() in upstream source.");
+        }
+        source = source.Replace(oldClear, newClear);
+
+        const string oldEnum = "        public IEnumerator<MAVState> GetEnumerator()\n        {\n            foreach (var key in masterlist.Values.ToArray())\n            {\n                yield return key;\n            }\n        }";
+        const string newEnum = @"        public IEnumerator<MAVState> GetEnumerator()
+        {
+            MAVState[] snapshot;
+            lock (locker)
+            {
+                snapshot = masterlist.Values.ToArray();
+            }
+            foreach (var key in snapshot)
+            {
+                yield return key;
+            }
+        }";
+        if (!source.Contains(oldEnum)) {
+          throw new InvalidOperationException("Could not locate MAVList.GetEnumerator() in upstream source.");
+        }
+        source = source.Replace(oldEnum, newEnum);
+
+        const string oldCount = "        public int Count\n        {\n            get { return masterlist.Count; }\n        }";
+        const string newCount = "        public int Count\n        {\n            get { lock (locker) return masterlist.Count; }\n        }";
+        if (source.Contains(oldCount)) {
+          source = source.Replace(oldCount, newCount);
+        }
+
+        const string oldRawIds = "        public List<int> GetRawIDS()\n        {\n            return masterlist.Keys.ToList<int>();\n        }";
+        const string newRawIds = "        public List<int> GetRawIDS()\n        {\n            lock (locker) return masterlist.Keys.ToList<int>();\n        }";
+        if (source.Contains(oldRawIds)) {
+          source = source.Replace(oldRawIds, newRawIds);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Patch MAVLinkInterface.ProcessMirrorStream to snapshot Mirrors.ToArray() so UI
+       MirrorStream removal never throws InvalidOperationException on the reader thread. -->
+  <UsingTask TaskName="PatchMissionPlannerMavLinkInterface"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <SourceFile ParameterType="System.String" Required="true" />
+      <DestinationFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string source = File.ReadAllText(SourceFile).Replace("\r\n", "\n");
+        const string oldLoop = "        private void ProcessMirrorStream(byte[] buffer)\n        {\n            foreach (var Mirror in Mirrors)";
+        const string newLoop = "        private void ProcessMirrorStream(byte[] buffer)\n        {\n            foreach (var Mirror in Mirrors.ToArray())";
+        if (!source.Contains(oldLoop)) {
+          throw new InvalidOperationException("Could not locate ProcessMirrorStream in MAVLinkInterface.cs.");
+        }
+        source = source.Replace(oldLoop, newLoop);
+        Directory.CreateDirectory(Path.GetDirectoryName(DestinationFile));
+        File.WriteAllText(DestinationFile, source);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
   <Target Name="GenerateMissionPlannerMavStateCompatibility"
           BeforeTargets="CoreCompile"
           Condition="'$(MSBuildProjectName)' == 'MissionPlanner.ArduPilot'">
     <PropertyGroup>
       <_UpstreamMavStateSource>$(MSBuildProjectDirectory)/Mavlink/MAVState.cs</_UpstreamMavStateSource>
       <_CompatibleMavStateSource>$(IntermediateOutputPath)MAVState.SessionParameters.g.cs</_CompatibleMavStateSource>
+      <_UpstreamMavListSource>$(MSBuildProjectDirectory)/Mavlink/MAVList.cs</_UpstreamMavListSource>
+      <_CompatibleMavListSource>$(IntermediateOutputPath)MAVList.Safe.g.cs</_CompatibleMavListSource>
+      <_UpstreamMavLinkSource>$(MSBuildProjectDirectory)/Mavlink/MAVLinkInterface.cs</_UpstreamMavLinkSource>
+      <_CompatibleMavLinkSource>$(IntermediateOutputPath)MAVLinkInterface.Safe.g.cs</_CompatibleMavLinkSource>
     </PropertyGroup>
     <DisableMissionPlannerParameterPersistence
         SourceFile="$(_UpstreamMavStateSource)"
         DestinationFile="$(_CompatibleMavStateSource)" />
+    <PatchMissionPlannerMavList
+        SourceFile="$(_UpstreamMavListSource)"
+        DestinationFile="$(_CompatibleMavListSource)" />
+    <PatchMissionPlannerMavLinkInterface
+        SourceFile="$(_UpstreamMavLinkSource)"
+        DestinationFile="$(_CompatibleMavLinkSource)" />
     <ItemGroup>
       <Compile Remove="Mavlink/MAVState.cs" />
       <Compile Remove="Mavlink\MAVState.cs" />
       <Compile Include="$(_CompatibleMavStateSource)" />
+      <Compile Remove="Mavlink/MAVList.cs" />
+      <Compile Remove="Mavlink\MAVList.cs" />
+      <Compile Include="$(_CompatibleMavListSource)" />
+      <Compile Remove="Mavlink/MAVLinkInterface.cs" />
+      <Compile Remove="Mavlink\MAVLinkInterface.cs" />
+      <Compile Include="$(_CompatibleMavLinkSource)" />
     </ItemGroup>
   </Target>
 </Project>

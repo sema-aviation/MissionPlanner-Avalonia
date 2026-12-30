@@ -14,7 +14,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
   public SetupViewModel Setup { get; } = new();
   [Obsolete]
   public ConfigViewModel Config { get; } = new();
-  public SimulationViewModel Simulation { get; } = new();
+  public SimulationViewModel Simulation { get; }
   public HelpViewModel Help { get; } = new();
 
   [ObservableProperty]
@@ -27,6 +27,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
   private bool _disposed;
 
   public MainWindowViewModel() {
+    Simulation = new SimulationViewModel(Connection);
     _currentScreen = FlightData;
     FlightData.IsActive = true;
 
@@ -91,6 +92,7 @@ public partial class MainWindowViewModel : ViewModelBase, IDisposable {
     }
     _disposed = true;
     Simulation.RequestFlightData -= _onRequestFlightData;
+    Simulation.Dispose();
     FlightData.Dispose();
     Setup.Dispose();
     Config.Dispose();
