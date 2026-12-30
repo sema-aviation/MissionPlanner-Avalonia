@@ -126,6 +126,12 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
   [ObservableProperty]
   private string _selectedMode = "STABILIZE";
 
+  private bool _lastArmedSpeech;
+  private bool _armedSpeechInit;
+  private long _lastBattSpeechTick;
+  private long _lastAltSpeechTick;
+  private long _lastSpeedSpeechTick;
+
   public FlightDataViewModel() {
     for (int i = 1; i <= 8; i++) {
       Servos.Add(new ServoOut(i));
@@ -145,13 +151,83 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     InitQuickItems();
     InitTuningFields();
 
-    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ReadPumpIntervalMs()) };
     _timer.Tick += (_, _) => Pump();
     _timer.Start();
 
+    AppState.PlannerSettingChanged += OnPlannerSettingChanged;
     _tlog.Packet += OnTlogPacket;
     _tlog.Progress += OnTlogProgress;
     _lua.Output += OnLuaOutput;
+  }
+
+  private static int ReadPumpIntervalMs() {
+    try {
+      return Settings.Instance.GetBoolean("SlowMachine", false) ? 250 : 100;
+    } catch {
+      return 100;
+    }
+  }
+
+  private void OnPlannerSettingChanged(string key) {
+    if (key == "SlowMachine") {
+      Dispatcher.UIThread.Post(() => {
+        if (!_disposed) {
+          _timer.Interval = TimeSpan.FromMilliseconds(ReadPumpIntervalMs());
+        }
+      });
+    }
+  }
+
+  private void CheckSpeechAnnouncements(CurrentState cs) {
+    if (!Services.Speech.Enabled) {
+      return;
+    }
+    var s = Settings.Instance;
+    bool armedOnly = s.GetBoolean("speech_armed_only", false);
+
+    if (!_armedSpeechInit) {
+      _lastArmedSpeech = cs.armed;
+      _armedSpeechInit = true;
+    } else if (cs.armed != _lastArmedSpeech) {
+      _lastArmedSpeech = cs.armed;
+      if (s.GetBoolean("speecharmenabled", false)) {
+        Services.Speech.Speak(cs.armed ? "Armed" : "Disarmed");
+      }
+    }
+
+    if (armedOnly && !cs.armed) {
+      return;
+    }
+
+    long now = Environment.TickCount64;
+    if (s.GetBoolean("speechbatteryenabled", false) && now - _lastBattSpeechTick >= 15000) {
+      float warnV = s.GetFloat("speechbatteryvolt", 0f);
+      int warnPct = s.GetInt32("speechbatterypercent", 20);
+      bool lowV = warnV > 0 && cs.battery_voltage > 1 && cs.battery_voltage < warnV;
+      bool lowPct = warnPct > 0 && BatteryRemaining > 0 && BatteryRemaining <= warnPct;
+      if (lowV || lowPct) {
+        _lastBattSpeechTick = now;
+        Services.Speech.Speak($"Battery warning {cs.battery_voltage:0.0} volts, {BatteryRemaining} percent");
+      }
+    }
+
+    if (s.GetBoolean("speechaltenabled", false) && now - _lastAltSpeechTick >= 15000) {
+      float minAlt = s.GetFloat("speechaltheight", 0f);
+      if (minAlt > 0 && cs.alt > 0 && cs.alt < minAlt) {
+        _lastAltSpeechTick = now;
+        Services.Speech.Speak($"Low altitude {cs.alt:0} {CurrentState.AltUnit}");
+      }
+    }
+
+    if (s.GetBoolean("speechlowspeedenabled", false) && now - _lastSpeedSpeechTick >= 15000) {
+      float minSpd = s.GetFloat("speechlowspeed", 0f);
+      double spd = cs.airspeed > 0 ? cs.airspeed : cs.groundspeed;
+      if (minSpd > 0 && spd > 0.5 && spd < minSpd) {
+        _lastSpeedSpeechTick = now;
+        Services.Speech.Speak($"Low speed {spd:0} {CurrentState.SpeedUnit}");
+      }
+    }
   }
 
   private void Pump() {
@@ -221,6 +297,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
 
       UpdateQuickItems(cs);
       SampleTuning(cs);
+      CheckSpeechAnnouncements(cs);
 
       if (cs.messages != null && cs.messages.Count != _lastMsgCount) {
         try {
@@ -2102,6 +2179,7 @@ public partial class FlightDataViewModel : ViewModelBase, IDisposable {
     }
     _disposed = true;
     _timer.Stop();
+    AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
     _tlog.Packet -= OnTlogPacket;
     _tlog.Progress -= OnTlogProgress;
     _lua.Output -= OnLuaOutput;

@@ -45,6 +45,10 @@ public static class AppState {
 
   public static void RaiseConnectionChanged() => ConnectionChanged?.Invoke();
 
+  public static event Action<string>? PlannerSettingChanged;
+
+  public static void NotifyPlannerSettingChanged(string key) => PlannerSettingChanged?.Invoke(key);
+
   public static bool IsConnected {
     get {
       try {
@@ -136,6 +140,7 @@ public static class AppState {
     MAVLinkInterface.gcssysid = (byte)clamped;
     try {
       Settings.Instance[GcsSysIdSettingKey] = clamped.ToString();
+      Settings.Instance["gcsid"] = clamped.ToString();
     } catch {
     }
     return clamped;

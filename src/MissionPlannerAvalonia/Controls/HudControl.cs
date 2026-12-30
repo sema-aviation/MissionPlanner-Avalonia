@@ -374,13 +374,18 @@ public class HudControl : Control {
   };
   private static readonly IBrush _tape = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0));
   private static readonly IBrush _tapeBoxBrush = new SolidColorBrush(Color.FromArgb(210, 0, 0, 0));
-  private static readonly IBrush _textBrush = Brushes.White;
-  private static readonly Pen _whitePen = new(Brushes.White, 1.5);
-  private static readonly Pen _thinPen = new(Brushes.White, 1);
-  private static readonly Pen _whitePen4 = new(Brushes.White, 4);
+  private static readonly IBrush _reticleBrush = new SolidColorBrush(Color.FromArgb(220, 255, 0, 0));
   private static readonly Pen _greenPen4 = new(Brushes.Green, 4);
   private static readonly Pen _greenDimPen4 = new(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 4);
   private static readonly int[] _rollArcAngles = { -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60 };
+
+  private IBrush _textBrush = Brushes.White;
+  private Pen _whitePen = new(Brushes.White, 1.5);
+  private Pen _thinPen = new(Brushes.White, 1);
+  private Pen _whitePen4 = new(Brushes.White, 4);
+  private bool _overlayEnabled = true;
+  private Pen? _cachedReticlePen;
+  private double _cachedReticleWidth;
 
   private readonly DispatcherTimer _ease;
   private double _eRoll, _ePitch, _eYaw, _eAlt, _eAs, _eGs, _eVs;
@@ -389,16 +394,52 @@ public class HudControl : Control {
   public HudControl() {
     _ease = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
     _ease.Tick += (_, _) => StepEase();
+    ApplyPlannerSettings();
   }
 
   protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e) {
     base.OnAttachedToVisualTree(e);
+    AppState.PlannerSettingChanged += OnPlannerSettingChanged;
+    ApplyPlannerSettings();
     _ease.Start();
   }
 
   protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) {
     base.OnDetachedFromVisualTree(e);
+    AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
     _ease.Stop();
+  }
+
+  private void OnPlannerSettingChanged(string key) {
+    if (key is "hudcolor" or "CHK_hudshow" or "SlowMachine") {
+      Dispatcher.UIThread.Post(() => {
+        ApplyPlannerSettings();
+        InvalidateVisual();
+      });
+    }
+  }
+
+  internal static Color ResolveHudColor(string? name) {
+    if (!string.IsNullOrWhiteSpace(name) && Color.TryParse(name.Trim(), out var c)) {
+      return c;
+    }
+    return Colors.White;
+  }
+
+  private void ApplyPlannerSettings() {
+    try {
+      var s = MissionPlanner.Utilities.Settings.Instance;
+      _overlayEnabled = s.GetBoolean("CHK_hudshow", true);
+      var c = ResolveHudColor(s["hudcolor"]);
+      var brush = new SolidColorBrush(c);
+      _textBrush = brush;
+      _whitePen = new Pen(brush, 1.5);
+      _thinPen = new Pen(brush, 1);
+      _whitePen4 = new Pen(brush, 4);
+      bool slow = s.GetBoolean("SlowMachine", false);
+      _ease.Interval = TimeSpan.FromMilliseconds(slow ? 50 : 16);
+    } catch {
+    }
   }
 
   private static double Finite(double v, double fallback = 0) => double.IsFinite(v) ? v : fallback;
@@ -572,6 +613,9 @@ public class HudControl : Control {
       double pitchoffset = Math.Clamp(safePitch * perDeg, -big, big);
       context.FillRectangle(_skyBrush, new Rect(-big, -big, big * 2, Math.Max(0, big + pitchoffset)));
       context.FillRectangle(ground, new Rect(-big, pitchoffset, big * 2, Math.Max(0, big * 2 - pitchoffset)));
+      if (!_overlayEnabled) {
+        return;
+      }
       context.DrawLine(_whitePen, new Point(-big, pitchoffset), new Point(big, pitchoffset));
 
       if (DisplayRollPitch) {
@@ -607,8 +651,13 @@ public class HudControl : Control {
     double rgap = unit * 0.035;
     double drop = unit * 0.05;
     double caretHalf = unit * 0.04;
-    var reticle = new Pen(new SolidColorBrush(Color.FromArgb(220, 255, 0, 0)),
-        Math.Max(2.5, unit * 0.009), lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+    double reticleWidth = Math.Max(2.5, unit * 0.009);
+    if (_cachedReticlePen == null || Math.Abs(_cachedReticleWidth - reticleWidth) > 0.1) {
+      _cachedReticleWidth = reticleWidth;
+      _cachedReticlePen = new Pen(_reticleBrush, reticleWidth,
+          lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+    }
+    var reticle = _cachedReticlePen;
     using (context.PushTransform(Russian
         ? Matrix.CreateRotation(-_eRoll * Math.PI / 180.0, new Point(cx, cy))
         : Matrix.Identity)) {
@@ -646,7 +695,7 @@ public class HudControl : Control {
           fontsize);
 
       DrawText(context, $"Thr {ThrottlePercent:0}%",
-          new Point(2, speedRect.Bottom + fontsize * 2 + 12), fontsize, Brushes.White);
+          new Point(2, speedRect.Bottom + fontsize * 2 + 12), fontsize, _textBrush);
     }
     if (DisplayAlt) {
       DrawScrollTape(context, altRect, _eAlt, TargetAlt, true, fontsize);
@@ -768,7 +817,7 @@ public class HudControl : Control {
           315 => "NW",
           _ => hdg.ToString("000"),
         };
-        DrawText(ctx, lbl, new Point(x - fontsize, 1), fontsize, Brushes.White);
+        DrawText(ctx, lbl, new Point(x - fontsize, 1), fontsize, _textBrush);
       }
     }
 
@@ -795,7 +844,7 @@ public class HudControl : Control {
 
     var green = new Pen(Brushes.Green, 2);
     var greenFaint = new Pen(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 2);
-    var white = new Pen(Brushes.White, 2);
+    var white = _whitePen;
     double top = headH + 5;
     double bot = headH + h / 10;
 
@@ -905,11 +954,11 @@ public class HudControl : Control {
           if (leftSide) {
             ctx.DrawLine(_whitePen, new Point(rect.Left, y), new Point(rect.Left + 8, y));
             DrawText(ctx, iv.ToString(), new Point(rect.Left + 10, y - fontsize / 2), fontsize - 1,
-                Brushes.White);
+                _textBrush);
           } else {
             ctx.DrawLine(_whitePen, new Point(rect.Right - 8, y), new Point(rect.Right, y));
             DrawText(ctx, iv.ToString(), new Point(rect.Left + 2, y - fontsize / 2), fontsize - 1,
-                Brushes.White);
+                _textBrush);
           }
         }
       }
@@ -996,7 +1045,7 @@ public class HudControl : Control {
     ctx.DrawText(ft, at);
   }
 
-  private static FormattedText MakeText(string? text, double size, IBrush? brush) {
+  private FormattedText MakeText(string? text, double size, IBrush? brush) {
     return new FormattedText(
         text ?? "",
         CultureInfo.InvariantCulture,

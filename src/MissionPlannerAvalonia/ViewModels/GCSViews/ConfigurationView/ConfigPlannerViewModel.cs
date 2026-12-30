@@ -276,7 +276,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
 
     TrackLength = s.GetInt32("NUM_tracklength", TrackLength);
     LineLength = s.GetInt32("GMapMarkerBase_Length", LineLength);
-    GcsId = s.GetInt32("gcsid", MAVLinkInterface.gcssysid);
+    GcsId = AppState.ReadGcsSysId();
 
     _loading = false;
   }
@@ -321,6 +321,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnLayoutChanged(string value) {
     if (_loading) return;
     Settings.Instance["displayview"] = value;
+    AppState.NotifyPlannerSettingChanged("displayview");
   }
 
   partial void OnLanguageChanged(string value) {
@@ -332,6 +333,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnSpeechLevelChanged(string value) {
     if (_loading) return;
     Settings.Instance["speechlevel"] = value;
+    AppState.NotifyPlannerSettingChanged("speechlevel");
   }
 
   partial void OnSeverityChanged(string value) {
@@ -339,11 +341,13 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
     int idx = SeverityOptions.IndexOf(value);
     if (idx < 0) idx = 4;
     Settings.Instance["severity"] = idx.ToString();
+    AppState.NotifyPlannerSettingChanged("severity");
   }
 
   partial void OnMapCacheChanged(string value) {
     if (_loading) return;
     Settings.Instance["mapCache"] = value;
+    AppState.NotifyPlannerSettingChanged("mapCache");
   }
 
   partial void OnSecondaryDisplayStyleChanged(string value) {
@@ -354,6 +358,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnOsdColorChanged(string value) {
     if (_loading) return;
     Settings.Instance["hudcolor"] = value;
+    AppState.NotifyPlannerSettingChanged("hudcolor");
   }
 
   partial void OnLogDirChanged(string value) {
@@ -366,6 +371,11 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnEnableSpeechChanged(bool value) {
     if (_loading) return;
     Settings.Instance["speechenable"] = value.ToString();
+    Services.Speech.Enabled = value;
+    if (!value) {
+      Services.Speech.Stop();
+    }
+    AppState.NotifyPlannerSettingChanged("speechenable");
   }
 
   partial void OnSpeechArmedOnlyChanged(bool value) {
@@ -411,6 +421,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnEnableHudOverlayChanged(bool value) {
     if (_loading) return;
     Settings.Instance["CHK_hudshow"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("CHK_hudshow");
   }
 
   partial void OnLoadWaypointsOnConnectChanged(bool value) {
@@ -421,11 +432,13 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnDisplayInFlightDataChanged(bool value) {
     if (_loading) return;
     Settings.Instance["CHK_disttohomeflightdata"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("CHK_disttohomeflightdata");
   }
 
   partial void OnMapFollowPlaneChanged(bool value) {
     if (_loading) return;
     Settings.Instance["CHK_maprotation"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("CHK_maprotation");
 
     if (value) ShowNoFly = false;
   }
@@ -443,31 +456,37 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnDisplayCogChanged(bool value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_DisplayCOG"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_DisplayCOG");
   }
 
   partial void OnDisplayHeadingChanged(bool value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_DisplayHeading"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_DisplayHeading");
   }
 
   partial void OnDisplayNavBearingChanged(bool value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_DisplayNavBearing"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_DisplayNavBearing");
   }
 
   partial void OnDisplayRadiusChanged(bool value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_DisplayRadius"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_DisplayRadius");
   }
 
   partial void OnDisplayTargetChanged(bool value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_DisplayTarget"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_DisplayTarget");
   }
 
   partial void OnDisplayTooltipChanged(bool value) {
     if (_loading) return;
     Settings.Instance["mapicondesc"] = value ? _defaultMapIconDesc : "";
+    AppState.NotifyPlannerSettingChanged("mapicondesc");
   }
 
   partial void OnBetaUpdatesChanged(bool value) {
@@ -524,6 +543,7 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnSlowMachineChanged(bool value) {
     if (_loading) return;
     Settings.Instance["SlowMachine"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("SlowMachine");
   }
 
   partial void OnGdiPlusChanged(bool value) {
@@ -591,16 +611,20 @@ public partial class ConfigPlannerViewModel : ViewModelBase {
   partial void OnTrackLengthChanged(int value) {
     if (_loading) return;
     Settings.Instance["NUM_tracklength"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("NUM_tracklength");
   }
 
   partial void OnLineLengthChanged(int value) {
     if (_loading) return;
     Settings.Instance["GMapMarkerBase_Length"] = value.ToString();
+    AppState.NotifyPlannerSettingChanged("GMapMarkerBase_Length");
   }
 
   partial void OnGcsIdChanged(int value) {
     if (_loading) return;
-    MAVLinkInterface.gcssysid = (byte)value;
-    Settings.Instance["gcsid"] = value.ToString();
+    int applied = AppState.SetGcsSysId(value);
+    if (applied != value) {
+      GcsId = applied;
+    }
   }
 }

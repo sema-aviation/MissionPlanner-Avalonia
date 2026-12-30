@@ -503,9 +503,14 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       }
 
       Exception? openError = null;
+      bool bgParams = false;
+      try {
+        bgParams = Settings.Instance.GetBoolean("Params_BG", false);
+      } catch {
+      }
       try {
         await Task.Run(() => _comPort.Open(getparams: false, skipconnectedcheck: true, showui: showDialog));
-        if (IsStreamOpenSafe(_comPort.BaseStream) && dlg?.CancelRequested != true &&
+        if (!bgParams && IsStreamOpenSafe(_comPort.BaseStream) && dlg?.CancelRequested != true &&
             _comPort.MAV.compid != (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_PERIPHERAL) {
           await Task.Run(() => _comPort.getParamList());
         }
@@ -552,11 +557,25 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
       ConnectText = connected ? "DISCONNECT" : "CONNECT";
       if (connected) {
         OpenLogs();
-        Status = $"Connected. {_comPort.MAV.param.Count} params.";
+        Status = bgParams
+            ? "Connected. Loading params in background…"
+            : $"Connected. {_comPort.MAV.param.Count} params.";
 
         _ = Task.Run(() => {
           ApplyConfiguredStreamRates();
           RequestStreams();
+          if (bgParams && IsStreamOpenSafe(_comPort.BaseStream)
+              && _comPort.MAV.compid != (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_PERIPHERAL) {
+            try {
+              _comPort.getParamList();
+              Dispatcher.UIThread.Post(() => {
+                if (IsConnected) {
+                  Status = $"Connected. {_comPort.MAV.param.Count} params.";
+                }
+              });
+            } catch {
+            }
+          }
           try {
             RawParamsViewModel.SaveSnapshot(_comPort);
           } catch {
@@ -666,8 +685,15 @@ public partial class ConnectionViewModel : ViewModelBase, IDisposable {
           return new WebSocket();
         }
 
-      default:
-        return new SerialPort { PortName = sel, BaudRate = SelectedBaud };
+      default: {
+          var sp = new SerialPort { PortName = sel, BaudRate = SelectedBaud };
+          try {
+            sp.DtrEnable = Settings.Instance.GetBoolean("CHK_resetapmonconnect", false);
+            sp.RtsEnable = Settings.Instance.GetBoolean("CHK_rtsresetesp32", false);
+          } catch {
+          }
+          return sp;
+        }
     }
   }
 
