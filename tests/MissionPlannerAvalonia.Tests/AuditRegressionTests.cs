@@ -345,4 +345,114 @@ public class AuditRegressionTests {
       AppState.SetGcsSysId(prevGcs);
     }
   }
+
+  [Fact]
+  public void FlightPlanner_BuildMissionUploadList_prepends_Home_at_seq0_and_converts_feet_to_meters() {
+    var rows = new[] {
+      new WpRow {
+        Seq = 1,
+        Command = (ushort)MAVLink.MAV_CMD.TAKEOFF,
+        Frame = (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
+        Lat = 41.01,
+        Lng = 28.98,
+        Alt = 328.084, // 100 m in feet
+      },
+      new WpRow {
+        Seq = 2,
+        Command = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+        Frame = (byte)MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT,
+        Lat = 41.02,
+        Lng = 28.99,
+        Alt = 164.042, // 50 m in feet
+      },
+    };
+
+    const float feetPerMeter = 3.2808399f;
+    var uploaded = FlightPlannerViewModel.BuildMissionUploadList(
+        MAVLink.MAV_MISSION_TYPE.MISSION, rows, 41.0, 28.97, 328.084, feetPerMeter);
+
+    Assert.Equal(3, uploaded.Count);
+    // seq 0 is Home in GLOBAL frame, converted to meters
+    Assert.Equal((ushort)MAVLink.MAV_CMD.WAYPOINT, uploaded[0].id);
+    Assert.Equal((byte)MAVLink.MAV_FRAME.GLOBAL, uploaded[0].frame);
+    Assert.Equal(41.0, uploaded[0].lat, 5);
+    Assert.Equal(100f, uploaded[0].alt, 1);
+    // seq 1 is user's TAKEOFF
+    Assert.Equal((ushort)MAVLink.MAV_CMD.TAKEOFF, uploaded[1].id);
+    Assert.Equal(100f, uploaded[1].alt, 1);
+    // seq 2 is user's TERRAIN waypoint
+    Assert.Equal((byte)MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT, uploaded[2].frame);
+    Assert.Equal(50f, uploaded[2].alt, 1);
+
+    // Round-trip unpack restores Home and user waypoints in feet.
+    var (home, unpacked) = FlightPlannerViewModel.UnpackDownloadedMission(
+        MAVLink.MAV_MISSION_TYPE.MISSION, uploaded, feetPerMeter);
+    Assert.NotNull(home);
+    Assert.Equal(41.0, home!.Value.Lat, 5);
+    Assert.Equal(328.084, home.Value.Alt, 1);
+    Assert.Equal(2, unpacked.Count);
+    Assert.Equal((ushort)MAVLink.MAV_CMD.TAKEOFF, unpacked[0].Command);
+    Assert.Equal(328.084, unpacked[0].Alt, 1);
+    Assert.Equal((byte)MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT, unpacked[1].Frame);
+  }
+
+  [Fact]
+  public void FlightDataViewModel_RefreshModesForFirmware_loads_ArduPlane_and_QuadPlane_modes() {
+    using var fd = new FlightDataViewModel();
+    fd.RefreshModesForFirmware(MissionPlanner.ArduPilot.Firmwares.ArduPlane);
+    Assert.Contains("FBWA", fd.Modes);
+    Assert.Contains("CRUISE", fd.Modes);
+    Assert.Contains("QSTABILIZE", fd.Modes);
+    Assert.Contains("QLOITER", fd.Modes);
+    Assert.Contains("QRTL", fd.Modes);
+
+    fd.RefreshModesForFirmware(MissionPlanner.ArduPilot.Firmwares.ArduCopter2);
+    Assert.Contains(fd.Modes, m => string.Equals(m, "Stabilize", StringComparison.OrdinalIgnoreCase));
+    Assert.Contains(fd.Modes, m => string.Equals(m, "AltHold", StringComparison.OrdinalIgnoreCase));
+    Assert.Contains(fd.Modes, m => string.Equals(m, "Loiter", StringComparison.OrdinalIgnoreCase));
+  }
+
+  [Fact]
+  public void InstallFirmware_SelectFirmwareFromList_picks_CubeOrange_and_rejects_SimOnHardWare_and_periph() {
+    var manifest = new[] {
+      new MissionPlanner.ArduPilot.APFirmware.FirmwareInfo {
+        BoardId = 140,
+        MavType = "Fixed Wing",
+        MavFirmwareVersionType = "OFFICIAL",
+        Format = "apj",
+        Platform = "CubeOrange-SimOnHardWare",
+        MavFirmwareVersion = new Version(4, 5, 7),
+      },
+      new MissionPlanner.ArduPilot.APFirmware.FirmwareInfo {
+        BoardId = 140,
+        MavType = "Fixed Wing",
+        MavFirmwareVersionType = "OFFICIAL",
+        Format = "apj",
+        Platform = "CubeOrange-periph",
+        MavFirmwareVersion = new Version(4, 5, 7),
+      },
+      new MissionPlanner.ArduPilot.APFirmware.FirmwareInfo {
+        BoardId = 140,
+        MavType = "Fixed Wing",
+        MavFirmwareVersionType = "OFFICIAL",
+        Format = "apj",
+        Platform = "CubeOrange-bdshot",
+        MavFirmwareVersion = new Version(4, 5, 7),
+      },
+      new MissionPlanner.ArduPilot.APFirmware.FirmwareInfo {
+        BoardId = 140,
+        MavType = "Fixed Wing",
+        MavFirmwareVersionType = "OFFICIAL",
+        Format = "apj",
+        Platform = "CubeOrange",
+        MavFirmwareVersion = new Version(4, 5, 7),
+      },
+    };
+
+    var picked = MissionPlannerAvalonia.ViewModels.Setup.InstallFirmwareViewModel
+        .SelectFirmwareFromList(manifest, "Fixed Wing",
+            MissionPlanner.ArduPilot.APFirmware.RELEASE_TYPES.OFFICIAL, 140, 2_097_152);
+    Assert.NotNull(picked);
+    Assert.Equal("CubeOrange", picked!.Platform);
+  }
 }
