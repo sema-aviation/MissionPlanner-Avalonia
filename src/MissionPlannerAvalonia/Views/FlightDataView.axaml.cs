@@ -168,7 +168,17 @@ public partial class FlightDataView : UserControl {
       _mapVm.PropertyChanged += OnMapVmChanged;
       _mapVm.TuningSampled += OnTuningSampled;
       _mapVm.TuningFieldsChanged += OnTuningFieldsChanged;
+      SyncStatusTabActive();
     }
+  }
+
+  private void SyncStatusTabActive() {
+    if (_mapVm == null || _fdTabs == null) {
+      return;
+    }
+    var selected = _fdTabs.SelectedItem as TabItem;
+    _mapVm.IsStatusTabActive = string.Equals(
+        selected?.Header?.ToString(), "Status", StringComparison.OrdinalIgnoreCase);
   }
 
   private void OnMapVmChanged(object? _, System.ComponentModel.PropertyChangedEventArgs e) {
@@ -222,8 +232,9 @@ public partial class FlightDataView : UserControl {
         buf.Xs.RemoveAt(0);
         buf.Ys.RemoveAt(0);
       }
-      _tuningPlot.SetSeries(label, buf.Xs, buf.Ys, ColorFor(label));
+      _tuningPlot.SetSeries(label, buf.Xs, buf.Ys, ColorFor(label), refresh: false);
     }
+    _tuningPlot.FlushRefresh();
   }
 
   private async void OnTuningPickClick(object? sender, RoutedEventArgs e) {
@@ -301,8 +312,13 @@ public partial class FlightDataView : UserControl {
       var mi = new MenuItem { Header = header };
       mi.Click += async (_, _) => {
         var vm = Vm();
-        if (vm != null) {
+        if (vm == null) {
+          return;
+        }
+        try {
           await action(vm);
+        } catch (Exception ex) {
+          await Services.Dialogs.Alert("Flight Data", ex.Message);
         }
       };
       return mi;
@@ -357,8 +373,14 @@ public partial class FlightDataView : UserControl {
   }
 
   private ContextMenu BuildTabMenu(TabControl tabs) {
+    tabs.SelectionChanged += (_, _) => SyncStatusTabActive();
     var customize = new MenuItem { Header = "Customize" };
-    customize.Click += async (_, _) => await CustomizeTabsAsync(tabs);
+    customize.Click += async (_, _) => {
+      try {
+        await CustomizeTabsAsync(tabs);
+      } catch {
+      }
+    };
     var multiline = new MenuItem {
       Header = "MultiLine",
       ToggleType = MenuItemToggleType.CheckBox,

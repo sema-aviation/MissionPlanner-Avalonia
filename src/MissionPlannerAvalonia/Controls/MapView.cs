@@ -77,37 +77,72 @@ public class MapView : MapControl {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
     _timer.Tick += (_, _) => UpdateVehicle();
+  }
+
+  private double _lastLat = double.NaN;
+  private double _lastLng = double.NaN;
+  private double _lastYaw = double.NaN;
+  private double _lastRes = double.NaN;
+
+  protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnAttachedToVisualTree(e);
     _timer.Start();
+  }
+
+  protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnDetachedFromVisualTree(e);
+    _timer.Stop();
   }
 
   public bool LiveVehicle { get; set; } = true;
 
   private void UpdateVehicle() {
-    if (!LiveVehicle) {
+    if (!LiveVehicle || !IsEffectivelyVisible) {
       return;
     }
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null || (cs.lat == 0 && cs.lng == 0)) {
-      return;
-    }
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null || !double.IsFinite(cs.lat) || !double.IsFinite(cs.lng)
+          || (cs.lat == 0 && cs.lng == 0)) {
+        return;
+      }
 
-    var (x, y) = SphericalMercator.FromLonLat(cs.lng, cs.lat);
-    var pt = new MPoint(x, y);
-    _vehicle.Style = MavMarker.Vehicle(cs.yaw);
-    _vehicle.Clear();
-    _vehicle.Add(new PointFeature(pt));
+      double lat = Math.Clamp(cs.lat, -85.0511, 85.0511);
+      double lng = Math.Clamp(cs.lng, -180.0, 180.0);
+      double yaw = double.IsFinite(cs.yaw) ? cs.yaw : 0;
+      double resNow = Map.Navigator.Viewport.Resolution;
 
-    DrawBearingOverlays(cs, pt);
-    _vehicle.DataHasChanged();
+      if (_centered && lat == _lastLat && lng == _lastLng && Math.Abs(yaw - _lastYaw) < 0.25
+          && resNow == _lastRes) {
+        return;
+      }
+      _lastLat = lat;
+      _lastLng = lng;
+      _lastYaw = yaw;
+      _lastRes = resNow;
 
-    AppendTrack(pt);
+      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
+      if (!double.IsFinite(x) || !double.IsFinite(y)) {
+        return;
+      }
+      var pt = new MPoint(x, y);
+      _vehicle.Style = MavMarker.Vehicle(yaw);
+      _vehicle.Clear();
+      _vehicle.Add(new PointFeature(pt));
 
-    if (!_centered) {
-      double res = 156543.03392804097 / Math.Pow(2, 16);
-      Map.Navigator.CenterOnAndZoomTo(pt, res);
-      _centered = true;
-    } else if (AutoPan) {
-      Map.Navigator.CenterOn(pt);
+      if (!_centered) {
+        double res = 156543.03392804097 / Math.Pow(2, 16);
+        Map.Navigator.CenterOnAndZoomTo(pt, res);
+        _centered = true;
+      } else if (AutoPan) {
+        Map.Navigator.CenterOn(pt);
+      }
+
+      DrawBearingOverlays(cs, pt);
+      _vehicle.DataHasChanged();
+
+      AppendTrack(pt);
+    } catch {
     }
   }
 
@@ -133,13 +168,16 @@ public class MapView : MapControl {
 
   private void DrawBearingOverlays(MissionPlanner.CurrentState cs, MPoint pt) {
     double resMpp = Map.Navigator.Viewport.Resolution;
-    if (resMpp <= 0) {
+    if (!double.IsFinite(resMpp) || resMpp <= 0) {
       return;
     }
 
     var s = MissionPlanner.Utilities.Settings.Instance;
     double lenPx = s.GetInt32("GMapMarkerBase_Length", 500);
     double len = lenPx * resMpp;
+    if (!double.IsFinite(len) || len <= 0) {
+      return;
+    }
 
     if (s.GetBoolean("GMapMarkerBase_DisplayHeading", true)) {
       AddBearingLine(pt, cs.yaw, len, _headingStyle);
@@ -159,8 +197,14 @@ public class MapView : MapControl {
   }
 
   private void AddBearingLine(MPoint pt, double bearingDeg, double len, VectorStyle style) {
+    if (!double.IsFinite(bearingDeg) || !double.IsFinite(len)) {
+      return;
+    }
     double rad = bearingDeg * Math.PI / 180.0;
     var end = new MPoint(pt.X + Math.Sin(rad) * len, pt.Y + Math.Cos(rad) * len);
+    if (!double.IsFinite(end.X) || !double.IsFinite(end.Y)) {
+      return;
+    }
     var line = new GeometryFeature {
       Geometry = new LineString(new[] { new Coordinate(pt.X, pt.Y), new Coordinate(end.X, end.Y) }),
     };
@@ -169,14 +213,15 @@ public class MapView : MapControl {
   }
 
   private void AddRadiusArc(MPoint pt, double cogDeg, double radius, double resMpp) {
-    if (Math.Abs(radius) <= 1) {
+    if (!double.IsFinite(cogDeg) || !double.IsFinite(radius) || !double.IsFinite(resMpp)
+        || resMpp <= 0 || Math.Abs(radius) <= 1) {
       return;
     }
 
     const double desiredLeadDist = 100.0;
     double m2pixelwidth = 1.0 / resMpp;
     double alpha = desiredLeadDist * m2pixelwidth / radius * (180.0 / Math.PI);
-    if (Math.Abs(alpha) <= 1) {
+    if (!double.IsFinite(alpha) || Math.Abs(alpha) <= 1) {
       return;
     }
     alpha = Math.Clamp(alpha, -360.0, 360.0);

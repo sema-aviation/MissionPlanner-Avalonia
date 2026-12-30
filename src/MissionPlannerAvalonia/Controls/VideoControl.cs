@@ -1,18 +1,19 @@
 using System;
-
+using System.Threading.Tasks;
 using Avalonia.Controls;
-
 using LibVLCSharp.Avalonia;
 using LibVLCSharp.Shared;
 
 namespace MissionPlannerAvalonia.Controls;
 
-public class VideoControl : UserControl {
+public class VideoControl : UserControl, IDisposable {
   private readonly VideoView _videoView;
   private LibVLCSharp.Shared.LibVLC? _libVlc;
   private MediaPlayer? _mediaPlayer;
   private bool _isAvailable;
+  private bool _disposed;
   private string _status = "video not started";
+  private string? _currentMrl;
 
   public VideoControl() {
     _videoView = new VideoView();
@@ -25,7 +26,7 @@ public class VideoControl : UserControl {
   public string Status => _status;
 
   public void Play(string mrl) {
-    if (!_isAvailable || _libVlc is null || _mediaPlayer is null) {
+    if (_disposed || !_isAvailable || _libVlc is null || _mediaPlayer is null) {
       return;
     }
 
@@ -45,20 +46,22 @@ public class VideoControl : UserControl {
   }
 
   public void Stop() {
-    if (!_isAvailable || _mediaPlayer is null) {
+    if (_disposed || !_isAvailable || _mediaPlayer is null) {
       return;
     }
 
-    try {
-      _mediaPlayer.Stop();
-      _status = "stopped";
-    } catch (Exception ex) {
-      _status = $"stop failed: {ex.Message}";
-    }
+    var mp = _mediaPlayer;
+    _status = "stopped";
+    _ = Task.Run(() => {
+      try {
+        mp.Stop();
+      } catch {
+      }
+    });
   }
 
   public bool TryRecord(string outPath) {
-    if (!_isAvailable || _libVlc is null || _mediaPlayer is null) {
+    if (_disposed || !_isAvailable || _libVlc is null || _mediaPlayer is null) {
       return false;
     }
 
@@ -68,12 +71,12 @@ public class VideoControl : UserControl {
     }
 
     try {
-      var sout = $":sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst={outPath}}}}}";
-      var media = new Media(_libVlc, _currentMrl, FromType.FromLocation);
+      var escaped = outPath.Replace("\\", "\\\\").Replace("'", "\\'");
+      var sout = $":sout=#duplicate{{dst=display,dst=std{{access=file,mux=ts,dst='{escaped}'}}}}";
+      using var media = new Media(_libVlc, _currentMrl, FromType.FromLocation);
       media.AddOption(sout);
       media.AddOption(":sout-keep");
       _mediaPlayer.Play(media);
-      media.Dispose();
       _status = $"recording: {outPath}";
       return true;
     } catch (Exception ex) {
@@ -83,7 +86,7 @@ public class VideoControl : UserControl {
   }
 
   public void Snapshot(string outPath) {
-    if (!_isAvailable || _mediaPlayer is null) {
+    if (_disposed || !_isAvailable || _mediaPlayer is null) {
       return;
     }
 
@@ -95,10 +98,7 @@ public class VideoControl : UserControl {
     }
   }
 
-  private string? _currentMrl;
-
   private void InitializeCore() {
-
     try {
       LibVLCSharp.Shared.Core.Initialize();
       _libVlc = new LibVLCSharp.Shared.LibVLC();
@@ -110,5 +110,32 @@ public class VideoControl : UserControl {
       _isAvailable = false;
       _status = $"video unavailable: libvlc not found ({ex.Message})";
     }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _isAvailable = false;
+    _videoView.MediaPlayer = null;
+    var mp = _mediaPlayer;
+    var vlc = _libVlc;
+    _mediaPlayer = null;
+    _libVlc = null;
+    _ = Task.Run(() => {
+      try {
+        mp?.Stop();
+      } catch {
+      }
+      try {
+        mp?.Dispose();
+      } catch {
+      }
+      try {
+        vlc?.Dispose();
+      } catch {
+      }
+    });
   }
 }

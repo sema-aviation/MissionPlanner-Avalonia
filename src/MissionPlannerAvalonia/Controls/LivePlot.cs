@@ -25,18 +25,38 @@ public class LivePlot : ScottPlot.Avalonia.AvaPlot {
   }
 
   public void SetSeries(string label, IReadOnlyList<double> xs, IReadOnlyList<double> ys,
-                        ScottPlot.Color? color = null, bool rightAxis = false) {
+                        ScottPlot.Color? color = null, bool rightAxis = false, bool refresh = true) {
+    var (fx, fy) = FilterFinite(xs, ys);
     RunOnUi(() => {
       RemoveSeries(label);
-      var scatter = Plot.Add.Scatter(xs.ToArray(), ys.ToArray(), color);
-      scatter.LegendText = label;
+      if (fx.Length > 0) {
+        var scatter = Plot.Add.Scatter(fx, fy, color);
+        scatter.LegendText = label;
 
-      if (rightAxis) {
-        scatter.Axes.YAxis = Plot.Axes.Right;
+        if (rightAxis) {
+          scatter.Axes.YAxis = Plot.Axes.Right;
+        }
+        _series[label] = scatter;
       }
-      _series[label] = scatter;
-      Refresh();
+      if (refresh) {
+        Refresh();
+      }
     });
+  }
+
+  public void FlushRefresh() => RunOnUi(Refresh);
+
+  private static (double[] Xs, double[] Ys) FilterFinite(IReadOnlyList<double> xs, IReadOnlyList<double> ys) {
+    int n = Math.Min(xs.Count, ys.Count);
+    var outX = new List<double>(n);
+    var outY = new List<double>(n);
+    for (int i = 0; i < n; i++) {
+      if (double.IsFinite(xs[i]) && double.IsFinite(ys[i])) {
+        outX.Add(xs[i]);
+        outY.Add(ys[i]);
+      }
+    }
+    return (outX.ToArray(), outY.ToArray());
   }
 
   public void RemoveByLabel(string label) {
@@ -59,6 +79,9 @@ public class LivePlot : ScottPlot.Avalonia.AvaPlot {
   public IReadOnlyCollection<string> SeriesLabels => _series.Keys.ToList();
 
   public void AppendPoint(string label, double x, double y, int maxPoints = 2000) {
+    if (!double.IsFinite(x) || !double.IsFinite(y)) {
+      return;
+    }
     RunOnUi(() => {
       if (!_appendXs.TryGetValue(label, out var xs)) {
         xs = new List<double>();

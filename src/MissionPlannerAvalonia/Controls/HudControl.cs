@@ -373,9 +373,14 @@ public class HudControl : Control {
         },
   };
   private static readonly IBrush _tape = new SolidColorBrush(Color.FromArgb(140, 0, 0, 0));
+  private static readonly IBrush _tapeBoxBrush = new SolidColorBrush(Color.FromArgb(210, 0, 0, 0));
   private static readonly IBrush _textBrush = Brushes.White;
   private static readonly Pen _whitePen = new(Brushes.White, 1.5);
   private static readonly Pen _thinPen = new(Brushes.White, 1);
+  private static readonly Pen _whitePen4 = new(Brushes.White, 4);
+  private static readonly Pen _greenPen4 = new(Brushes.Green, 4);
+  private static readonly Pen _greenDimPen4 = new(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 4);
+  private static readonly int[] _rollArcAngles = { -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60 };
 
   private readonly DispatcherTimer _ease;
   private double _eRoll, _ePitch, _eYaw, _eAlt, _eAs, _eGs, _eVs;
@@ -396,35 +401,55 @@ public class HudControl : Control {
     _ease.Stop();
   }
 
+  private static double Finite(double v, double fallback = 0) => double.IsFinite(v) ? v : fallback;
+
   private void StepEase() {
+    if (!IsEffectivelyVisible) {
+      return;
+    }
+    double r = Finite(Roll);
+    double p = Finite(Pitch);
+    double y = Finite(Yaw);
+    double alt = Finite(Alt);
+    double air = Finite(AirSpeed);
+    double gs = Finite(GroundSpeed);
+    double vs = Finite(VerticalSpeed);
+
     if (!_easeInit) {
-      _eRoll = Roll;
-      _ePitch = Pitch;
-      _eYaw = Yaw;
-      _eAlt = Alt;
-      _eAs = AirSpeed;
-      _eGs = GroundSpeed;
-      _eVs = VerticalSpeed;
+      _eRoll = r;
+      _ePitch = p;
+      _eYaw = y;
+      _eAlt = alt;
+      _eAs = air;
+      _eGs = gs;
+      _eVs = vs;
       _easeInit = true;
       return;
     }
     const double k = 0.4;
     bool moving = false;
-    moving |= Approach(ref _eRoll, Roll, k);
-    moving |= Approach(ref _ePitch, Pitch, k);
-    moving |= ApproachAngle(ref _eYaw, Yaw, k);
-    moving |= Approach(ref _eAlt, Alt, k);
-    moving |= Approach(ref _eAs, AirSpeed, k);
-    moving |= Approach(ref _eGs, GroundSpeed, k);
-    moving |= Approach(ref _eVs, VerticalSpeed, k);
+    moving |= Approach(ref _eRoll, r, k);
+    moving |= Approach(ref _ePitch, p, k);
+    moving |= ApproachAngle(ref _eYaw, y, k);
+    moving |= Approach(ref _eAlt, alt, k);
+    moving |= Approach(ref _eAs, air, k);
+    moving |= Approach(ref _eGs, gs, k);
+    moving |= Approach(ref _eVs, vs, k);
     if (moving) {
       InvalidateVisual();
     }
   }
 
   private static bool Approach(ref double v, double target, double k) {
+    if (!double.IsFinite(target)) {
+      return false;
+    }
+    if (!double.IsFinite(v)) {
+      v = target;
+      return true;
+    }
     double d = target - v;
-    if (Math.Abs(d) < 1e-3) {
+    if (Math.Abs(d) < 1e-2) {
       v = target;
       return false;
     }
@@ -433,9 +458,16 @@ public class HudControl : Control {
   }
 
   private static bool ApproachAngle(ref double v, double target, double k) {
+    if (!double.IsFinite(target)) {
+      return false;
+    }
+    if (!double.IsFinite(v)) {
+      v = ((target % 360) + 360) % 360;
+      return true;
+    }
     double d = ((target - v + 540) % 360) - 180;
-    if (Math.Abs(d) < 1e-3) {
-      v = target;
+    if (Math.Abs(d) < 1e-2) {
+      v = ((target % 360) + 360) % 360;
       return false;
     }
     v = (v + d * k + 360) % 360;
@@ -520,21 +552,26 @@ public class HudControl : Control {
     context.FillRectangle(Brushes.Black, new Rect(0, 0, w, h));
 
     double unit = Math.Min(w, h);
+    if (unit < 20) {
+      return;
+    }
     double fontsize = Math.Clamp(unit / 28.0, 9, 30);
     double cx = w / 2,
         cy = h / 2;
     double perDeg = h / 65.0;
-    double headH = Math.Clamp(h / 14.0, 16, 48);
+    double headH = Math.Min(Math.Clamp(h / 14.0, 16, 48), h * 0.4);
     var ground = GroundFill();
 
-    double rollRad = (Russian ? 0 : _eRoll) * Math.PI / 180.0;
-    using (context.PushClip(new Rect(0, headH, w, h - headH)))
+    double safeRoll = Finite(_eRoll);
+    double safePitch = Math.Clamp(Finite(_ePitch), -180, 180);
+    double rollRad = (Russian ? 0 : safeRoll) * Math.PI / 180.0;
+    using (context.PushClip(new Rect(0, headH, w, Math.Max(1, h - headH))))
     using (context.PushTransform(Matrix.CreateTranslation(cx, cy)))
     using (context.PushTransform(Matrix.CreateRotation(-rollRad))) {
       double big = Math.Max(w, h) * 2;
-      double pitchoffset = _ePitch * perDeg;
-      context.FillRectangle(_skyBrush, new Rect(-big, -big, big * 2, big + pitchoffset));
-      context.FillRectangle(ground, new Rect(-big, pitchoffset, big * 2, big * 2 - pitchoffset));
+      double pitchoffset = Math.Clamp(safePitch * perDeg, -big, big);
+      context.FillRectangle(_skyBrush, new Rect(-big, -big, big * 2, Math.Max(0, big + pitchoffset)));
+      context.FillRectangle(ground, new Rect(-big, pitchoffset, big * 2, Math.Max(0, big * 2 - pitchoffset)));
       context.DrawLine(_whitePen, new Point(-big, pitchoffset), new Point(big, pitchoffset));
 
       if (DisplayRollPitch) {
@@ -773,22 +810,19 @@ public class HudControl : Control {
     ctx.DrawLine(white, new Point(w / 10 + xtspace * 2, top + pad),
         new Point(w / 10 + xtspace * 2, bot - pad));
 
-    var white4 = new Pen(Brushes.White, 4);
     double trY = headH + h / 10 + 10;
-    ctx.DrawLine(white4, new Point(w / 10 - xtspace * 2 - xtspace / 2, trY),
+    ctx.DrawLine(_whitePen4, new Point(w / 10 - xtspace * 2 - xtspace / 2, trY),
         new Point(w / 10 - xtspace * 2 - xtspace / 2 + xtspace, trY));
-    ctx.DrawLine(white4, new Point(w / 10 - xtspace / 2, trY),
+    ctx.DrawLine(_whitePen4, new Point(w / 10 - xtspace / 2, trY),
         new Point(w / 10 - xtspace / 2 + xtspace, trY));
-    ctx.DrawLine(white4, new Point(w / 10 + xtspace * 2 - xtspace / 2, trY),
+    ctx.DrawLine(_whitePen4, new Point(w / 10 + xtspace * 2 - xtspace / 2, trY),
         new Point(w / 10 + xtspace * 2 - xtspace / 2 + xtspace, trY));
 
     const double range = 12;
-    double turnrate = Math.Clamp(TurnRate, -range / 2, range / 2);
+    double turnrate = Math.Clamp(Finite(TurnRate), -range / 2, range / 2);
     double trwidth = (w / 10 + xtspace * 2 - xtspace / 2) - (w / 10 - xtspace * 2 - xtspace / 2);
     double trloc = turnrate / range * trwidth;
-    var needle = Math.Abs(turnrate) == range / 2
-        ? new Pen(new SolidColorBrush(Color.FromArgb(128, 0, 128, 0)), 4)
-        : new Pen(Brushes.Green, 4);
+    var needle = Math.Abs(turnrate) == range / 2 ? _greenDimPen4 : _greenPen4;
     ctx.DrawLine(needle, new Point(w / 10 + trloc - xtspace / 2, trY + 3),
         new Point(w / 10 + trloc + xtspace / 2, trY + 3));
     ctx.DrawLine(needle, new Point(w / 10 + trloc, trY + 3), new Point(w / 10 + trloc, trY + 3 + 10));
@@ -810,7 +844,7 @@ public class HudControl : Control {
         new Rect(left, top + bh * (100 - greenSSAp) / 100, bw, bh * greenSSAp / 100));
     ctx.DrawRectangle(null, _whitePen, new Rect(left, top, bw, bh));
 
-    double ind = bh * (100 - greenSSAp) / 100 - (Aoa / critAOA) * (bh * (redSSAp - greenSSAp) / 100);
+    double ind = bh * (100 - greenSSAp) / 100 - (Finite(Aoa) / critAOA) * (bh * (redSSAp - greenSSAp) / 100);
     ind = Math.Clamp(ind, 0, bh);
     var arrow = new StreamGeometry();
     using (var g = arrow.Open()) {
@@ -824,8 +858,9 @@ public class HudControl : Control {
 
   private void DrawRollArc(DrawingContext ctx, double cx, double cy, double r, double unit) {
     var c = new Point(cx, cy);
-    using (ctx.PushTransform(Matrix.CreateRotation(-_eRoll * Math.PI / 180.0, c))) {
-      foreach (int a in new[] { -60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60 }) {
+    double safeRoll = Finite(_eRoll);
+    using (ctx.PushTransform(Matrix.CreateRotation(-safeRoll * Math.PI / 180.0, c))) {
+      foreach (int a in _rollArcAngles) {
         double rad = (a - 90) * Math.PI / 180.0;
         double len = a == 0 ? unit * 0.028 : unit * 0.016;
         ctx.DrawLine(_whitePen,
@@ -846,7 +881,7 @@ public class HudControl : Control {
       ctx.DrawGeometry(null, _whitePen, geo);
     }
     double ph = unit * 0.026;
-    var pen = new Pen(Brushes.Red, Math.Max(2, unit * (Math.Abs(_eRoll) > 45 ? 0.008 : 0.005)),
+    var pen = new Pen(Brushes.Red, Math.Max(2, unit * (Math.Abs(safeRoll) > 45 ? 0.008 : 0.005)),
         lineCap: PenLineCap.Round);
     ctx.DrawLine(pen, new Point(cx, cy - r), new Point(cx - ph * 0.7, cy - r + ph));
     ctx.DrawLine(pen, new Point(cx, cy - r), new Point(cx + ph * 0.7, cy - r + ph));
@@ -854,6 +889,8 @@ public class HudControl : Control {
 
   private void DrawScrollTape(DrawingContext ctx, Rect rect, double value, double target,
       bool leftSide, double fontsize) {
+    value = Math.Clamp(Finite(value), -100000, 100000);
+    target = Finite(target);
     ctx.FillRectangle(_tape, rect);
     ctx.DrawRectangle(null, _whitePen, rect);
     const double viewrange = 26;
@@ -879,19 +916,20 @@ public class HudControl : Control {
 
       if (target != 0 && Math.Abs(target - value) < viewrange / 2) {
         double ty = midY - (target - value) * space;
-        ctx.DrawLine(new Pen(Brushes.Green, 4), new Point(rect.Left, ty), new Point(rect.Right, ty));
+        ctx.DrawLine(_greenPen4, new Point(rect.Left, ty), new Point(rect.Right, ty));
       }
     }
 
     double bh = fontsize + 6;
     var box = new Rect(rect.Left, midY - bh / 2, rect.Width, bh);
-    ctx.FillRectangle(new SolidColorBrush(Color.FromArgb(210, 0, 0, 0)), box);
+    ctx.FillRectangle(_tapeBoxBrush, box);
     ctx.DrawRectangle(null, _whitePen, box);
     DrawText(ctx, ((int)Math.Round(value)).ToString(), new Point(rect.Left + 3, midY - fontsize / 2),
         fontsize, Brushes.AliceBlue);
   }
 
   private void DrawVsi(DrawingContext ctx, Rect altRect, double vspeed) {
+    vspeed = Finite(vspeed);
     double vw = altRect.Width / 4.0;
     double left = altRect.Left - vw;
     var box = new StreamGeometry();
@@ -947,10 +985,7 @@ public class HudControl : Control {
 
   private void DrawHalo(DrawingContext ctx, string text, Point at, double size) {
     var dark = MakeText(text, size, Brushes.Black);
-    ctx.DrawText(dark, new Point(at.X - 1, at.Y));
-    ctx.DrawText(dark, new Point(at.X + 1, at.Y));
-    ctx.DrawText(dark, new Point(at.X, at.Y - 1));
-    ctx.DrawText(dark, new Point(at.X, at.Y + 1));
+    ctx.DrawText(dark, new Point(at.X + 1, at.Y + 1));
   }
 
   private void DrawTextCenter(DrawingContext ctx, string text, double centerX, double y, double size,
@@ -961,13 +996,13 @@ public class HudControl : Control {
     ctx.DrawText(ft, at);
   }
 
-  private static FormattedText MakeText(string text, double size, IBrush? brush) {
+  private static FormattedText MakeText(string? text, double size, IBrush? brush) {
     return new FormattedText(
-        text,
+        text ?? "",
         CultureInfo.InvariantCulture,
         FlowDirection.LeftToRight,
         Typeface.Default,
-        size,
+        double.IsFinite(size) && size > 1 ? size : 10,
         brush ?? _textBrush
     );
   }

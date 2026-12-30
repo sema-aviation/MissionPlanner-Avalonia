@@ -67,7 +67,7 @@ public class MessagesWindow : Window {
           ? string.Join(Environment.NewLine,
               msgs.TakeLast(200).Select(m => $"{m.time:HH:mm:ss}  {m.message?.TrimEnd()}"))
           : "No messages received.";
-    } catch (InvalidOperationException) {
+    } catch {
       box.Text = "No messages received.";
     }
     Content = box;
@@ -299,7 +299,7 @@ public class PrearmStatusWindow : Window {
     (DateTime time, string message)[] msgs;
     try {
       msgs = cs.messages?.ToArray() ?? Array.Empty<(DateTime, string)>();
-    } catch (InvalidOperationException) {
+    } catch {
       return;
     }
 

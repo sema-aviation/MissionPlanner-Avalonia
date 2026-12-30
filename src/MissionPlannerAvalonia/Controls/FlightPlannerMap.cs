@@ -93,7 +93,20 @@ public class FlightPlannerMap : MapControl {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
     _timer.Tick += (_, _) => UpdateVehicle();
+  }
+
+  private double _lastVehLat = double.NaN;
+  private double _lastVehLng = double.NaN;
+  private double _lastVehYaw = double.NaN;
+
+  protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnAttachedToVisualTree(e);
     _timer.Start();
+  }
+
+  protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnDetachedFromVisualTree(e);
+    _timer.Stop();
   }
 
   public void SetWaypoints(
@@ -729,22 +742,43 @@ public class FlightPlannerMap : MapControl {
   }
 
   private void UpdateVehicle() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null || (cs.lat == 0 && cs.lng == 0)) {
+    if (!IsEffectivelyVisible) {
       return;
     }
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null || !double.IsFinite(cs.lat) || !double.IsFinite(cs.lng)
+          || (cs.lat == 0 && cs.lng == 0)) {
+        return;
+      }
 
-    var (x, y) = SphericalMercator.FromLonLat(cs.lng, cs.lat);
-    var pt = new MPoint(x, y);
-    _vehicle.Style = MavMarker.Vehicle(cs.yaw);
-    _vehicle.Clear();
-    _vehicle.Add(new PointFeature(pt));
-    _vehicle.DataHasChanged();
+      double lat = Math.Clamp(cs.lat, -85.0511, 85.0511);
+      double lng = Math.Clamp(cs.lng, -180.0, 180.0);
+      double yaw = double.IsFinite(cs.yaw) ? cs.yaw : 0;
+      if (_centered && lat == _lastVehLat && lng == _lastVehLng
+          && Math.Abs(yaw - _lastVehYaw) < 0.25) {
+        return;
+      }
+      _lastVehLat = lat;
+      _lastVehLng = lng;
+      _lastVehYaw = yaw;
 
-    if (!_centered) {
-      double res = 156543.03392804097 / Math.Pow(2, 16);
-      Map.Navigator.CenterOnAndZoomTo(pt, res);
-      _centered = true;
+      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
+      if (!double.IsFinite(x) || !double.IsFinite(y)) {
+        return;
+      }
+      var pt = new MPoint(x, y);
+      _vehicle.Style = MavMarker.Vehicle(yaw);
+      _vehicle.Clear();
+      _vehicle.Add(new PointFeature(pt));
+      _vehicle.DataHasChanged();
+
+      if (!_centered) {
+        double res = 156543.03392804097 / Math.Pow(2, 16);
+        Map.Navigator.CenterOnAndZoomTo(pt, res);
+        _centered = true;
+      }
+    } catch {
     }
   }
 

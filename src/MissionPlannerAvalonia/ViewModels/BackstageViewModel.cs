@@ -1,9 +1,15 @@
 using System;
 using System.Collections.ObjectModel;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace MissionPlannerAvalonia.ViewModels;
+
+public interface IBackstageLifecycle {
+  void OnActivated();
+  void OnDeactivated();
+}
 
 public partial class BackstagePage : ObservableObject {
   private readonly Func<ViewModelBase> _factory;
@@ -51,10 +57,28 @@ public partial class BackstagePage : ObservableObject {
   [ObservableProperty]
   private bool _visible = true;
 
+  public ViewModelBase? CreatedContent => _content;
+
   public ViewModelBase Content => _content ??= _factory();
+
+  internal void DisposeContent() {
+    if (_content is IBackstageLifecycle lifecycle) {
+      try {
+        lifecycle.OnDeactivated();
+      } catch {
+      }
+    }
+    if (_content is IDisposable d) {
+      try {
+        d.Dispose();
+      } catch {
+      }
+    }
+    _content = null;
+  }
 }
 
-public partial class BackstageViewModel : ViewModelBase {
+public partial class BackstageViewModel : ViewModelBase, IDisposable {
   public ObservableCollection<BackstagePage> Pages { get; } = new();
 
   [ObservableProperty]
@@ -64,34 +88,63 @@ public partial class BackstageViewModel : ViewModelBase {
   private ViewModelBase? _currentContent;
 
   private readonly string? _persistKey;
+  private bool _screenActive;
+  private bool _disposed;
 
   public GCSViews.ConfigurationView.ConfigParamLoadingViewModel ParamLoading { get; } = new();
 
   [ObservableProperty]
   private bool _showParamLoading;
 
-  private readonly Avalonia.Threading.DispatcherTimer _paramLoadTimer;
+  private readonly DispatcherTimer _paramLoadTimer;
 
   protected BackstageViewModel(string? persistKey = null) {
     _persistKey = persistKey;
     AppState.ConnectionChanged += OnConnectionChanged;
-    _paramLoadTimer = new Avalonia.Threading.DispatcherTimer {
+    _paramLoadTimer = new DispatcherTimer {
       Interval = TimeSpan.FromMilliseconds(300),
     };
-    _paramLoadTimer.Tick += (_, _) =>
+    _paramLoadTimer.Tick += (_, _) => {
+      try {
         ShowParamLoading = AppState.IsConnected && !ParamLoading.GotAllParams;
-    _paramLoadTimer.Start();
+      } catch {
+      }
+    };
+  }
+
+  public void SetScreenActive(bool active) {
+    if (_disposed || _screenActive == active) {
+      return;
+    }
+    _screenActive = active;
+    if (active) {
+      _paramLoadTimer.Start();
+      if (SelectedPage?.CreatedContent is IBackstageLifecycle lc) {
+        lc.OnActivated();
+      }
+    } else {
+      _paramLoadTimer.Stop();
+      if (SelectedPage?.CreatedContent is IBackstageLifecycle lc) {
+        lc.OnDeactivated();
+      }
+    }
   }
 
   private void OnConnectionChanged() {
-    if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) {
+    if (_disposed) {
+      return;
+    }
+    if (Dispatcher.UIThread.CheckAccess()) {
       RefreshVisibility();
     } else {
-      Avalonia.Threading.Dispatcher.UIThread.Post(RefreshVisibility);
+      Dispatcher.UIThread.Post(RefreshVisibility);
     }
   }
 
   protected void RefreshVisibility() {
+    if (_disposed) {
+      return;
+    }
     bool connected = AppState.IsConnected;
     foreach (var p in Pages) {
       bool vis = (!p.RequiresConnection || connected) && (p.VisibleWhen?.Invoke() ?? true);
@@ -105,11 +158,19 @@ public partial class BackstageViewModel : ViewModelBase {
   }
 
   partial void OnSelectedPageChanged(BackstagePage? oldValue, BackstagePage? newValue) {
-    if (oldValue != null)
+    if (oldValue != null) {
       oldValue.IsSelected = false;
+      if (oldValue.CreatedContent is IBackstageLifecycle oldLc) {
+        oldLc.OnDeactivated();
+      }
+    }
     if (newValue != null) {
       newValue.IsSelected = true;
-      CurrentContent = newValue.Content;
+      var content = newValue.Content;
+      CurrentContent = content;
+      if (_screenActive && content is IBackstageLifecycle newLc) {
+        newLc.OnActivated();
+      }
       if (_persistKey != null && !newValue.IsSub) {
         MissionPlanner.Utilities.Settings.Instance[_persistKey] = newValue.Header;
       }
@@ -172,6 +233,19 @@ public partial class BackstageViewModel : ViewModelBase {
         SelectedPage = p;
         break;
       }
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _paramLoadTimer.Stop();
+    AppState.ConnectionChanged -= OnConnectionChanged;
+    ParamLoading.Dispose();
+    foreach (var p in Pages) {
+      p.DisposeContent();
     }
   }
 }
