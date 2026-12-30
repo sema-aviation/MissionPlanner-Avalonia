@@ -134,17 +134,18 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     var reltype = _releaseType;
     string? tempFile = null;
     try {
-      var boardId = await Task.Run(DetectBoardId);
-      if (boardId == null) {
+      var detected = await Task.Run(DetectBoard);
+      if (detected is not { } board) {
         SetStatus("Could not detect a board. Plug the board in over USB and try again.");
         return;
       }
 
-      AppendLog($"Detected board id {boardId}.");
+      AppendLog($"Detected board id {board.BoardId} (fw_maxsize={board.FwMaxSize}).");
 
-      var info = await Task.Run(() => SelectFirmware(tile.MavType, reltype, boardId.Value));
+      var info = await Task.Run(() => SelectFirmware(
+          tile.MavType, reltype, board.BoardId, board.FwMaxSize));
       if (info?.Url == null) {
-        SetStatus($"No {reltype} {tile.DisplayName} firmware found for this board (id {boardId}).");
+        SetStatus($"No {reltype} {tile.DisplayName} firmware found for this board (id {board.BoardId}).");
         return;
       }
 
@@ -238,28 +239,55 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
   private bool CanBootloaderUpdate() => !Busy && _comPort.BaseStream?.IsOpen == true;
 
-  private APFirmware.FirmwareInfo? SelectFirmware(string mavType, APFirmware.RELEASE_TYPES reltype, int boardId) {
-    if (APFirmware.Manifest?.Firmware == null) {
-      return null;
-    }
-
-    return APFirmware.Manifest.Firmware
+  internal static APFirmware.FirmwareInfo? SelectFirmwareFromList(
+      IEnumerable<APFirmware.FirmwareInfo> all,
+      string mavType,
+      APFirmware.RELEASE_TYPES reltype,
+      int boardId,
+      int fwMaxSize) {
+    var candidates = all
       .Where(a => a.MavType == mavType)
       .Where(a => a.MavFirmwareVersionType == reltype.ToString())
       .Where(a => a.Format == "apj")
       .Where(a => a.BoardId == boardId || (boardId == 33 && a.BoardId == 9))
+      // Never flash SITL-on-hardware or DroneCAN peripheral variants onto a flight controller.
+      .Where(a => a.Platform == null
+          || (!a.Platform.Contains("SimOnHardWare", StringComparison.OrdinalIgnoreCase)
+              && !a.Platform.Contains("periph", StringComparison.OrdinalIgnoreCase)))
       .OrderByDescending(a => a.MavFirmwareVersion)
-      .FirstOrDefault();
+      // Prefer standard platform builds (e.g. CubeOrange, CubeOrangePlus) over specialized suffixes (-bdshot, -heli).
+      .ThenBy(a => a.Platform?.Contains('-') == true ? 1 : 0)
+      .ThenBy(a => a.Platform?.Length ?? int.MaxValue)
+      .ToList();
+
+    if (boardId == 9 && fwMaxSize > 0) {
+      bool isFmuv3 = fwMaxSize > 1_048_576;
+      var matched = candidates.FirstOrDefault(a =>
+          (a.Platform?.Contains("fmuv3", StringComparison.OrdinalIgnoreCase) == true) == isFmuv3);
+      if (matched != null) {
+        return matched;
+      }
+    }
+
+    return candidates.FirstOrDefault();
   }
 
-  private int? DetectBoardId() {
+  private APFirmware.FirmwareInfo? SelectFirmware(
+      string mavType, APFirmware.RELEASE_TYPES reltype, int boardId, int fwMaxSize) {
+    if (APFirmware.Manifest?.Firmware == null) {
+      return null;
+    }
+    return SelectFirmwareFromList(APFirmware.Manifest.Firmware, mavType, reltype, boardId, fwMaxSize);
+  }
+
+  private (int BoardId, int FwMaxSize)? DetectBoard() {
     AttemptRebootToBootloader();
 
     var deadline = DateTime.Now.AddSeconds(20);
     SetStatus("Scanning comports for the bootloader…");
 
     while (DateTime.Now < deadline) {
-      foreach (var port in SerialPort.GetPortNames()) {
+      foreach (var port in Services.SerialPortDiscovery.GetPorts()) {
         Uploader up;
         try {
           up = new Uploader(port, 115200);
@@ -269,10 +297,10 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
         try {
           up.identify();
-          AppendLog($"{port}: board_type={up.board_type} bl_rev={up.bl_rev}");
-          var id = up.board_type;
+          AppendLog($"{port}: board_type={up.board_type} bl_rev={up.bl_rev} fw_maxsize={up.fw_maxsize}");
+          var result = (up.board_type, up.fw_maxsize);
           up.close();
-          return id;
+          return result;
         } catch {
           try {
             up.close();
@@ -285,11 +313,15 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     return null;
   }
 
+  private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(3) };
+
   private async Task<string> DownloadFirmware(Uri url) {
+    if (!string.Equals(url.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+      throw new InvalidOperationException("Refusing to download firmware over non-HTTPS URL.");
+    }
     SetStatus("Downloading firmware…");
     var dest = Path.Combine(Path.GetTempPath(), "ap_install_" + Guid.NewGuid().ToString("N") + ".apj");
-    using var client = new HttpClient();
-    var bytes = await client.GetByteArrayAsync(url);
+    var bytes = await _http.GetByteArrayAsync(url);
     await File.WriteAllBytesAsync(dest, bytes);
     return dest;
   }
@@ -312,7 +344,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
     SetStatus("Scanning comports for bootloader…");
 
     while (DateTime.Now < deadline) {
-      var ports = SerialPort.GetPortNames();
+      var ports = Services.SerialPortDiscovery.GetPorts();
       Uploader? found = null;
 
       foreach (var port in ports) {
@@ -364,6 +396,10 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
           found.__reboot();
         } catch {
         }
+        try {
+          found.close();
+        } catch {
+        }
         return;
       } catch (IOException) {
         SetStatus("Lost communication with the board.");
@@ -397,7 +433,7 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
   }
 
   private void AttemptRebootToBootloader() {
-    var ports = SerialPort.GetPortNames();
+    var ports = Services.SerialPortDiscovery.GetPorts();
     var tasks = new List<Task<bool>>();
 
     foreach (var port in ports) {
@@ -421,11 +457,13 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
       }
     }
 
-    if (_comPort.BaseStream is SerialPort) {
+    if (_comPort.BaseStream is MissionPlanner.Comms.SerialPort) {
       try {
         SetStatus("Looking for heartbeat…");
         var task = Task.Run(() => {
-          _comPort.BaseStream.Open();
+          if (!_comPort.BaseStream.IsOpen) {
+            _comPort.BaseStream.Open();
+          }
           _comPort.giveComport = true;
           if (_comPort.getHeartBeat().Length > 0) {
             _comPort.doReboot(true, false);
@@ -451,17 +489,15 @@ public partial class InstallFirmwareViewModel : ViewModelBase {
 
   private void OnUploaderLog(string message, int level) => AppendLog(message);
 
-  private static void OpenUrl(string url) {
-    try {
-      Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-    } catch {
-    }
-  }
+  private static void OpenUrl(string url) => Services.Dialogs.OpenUrl(url);
 
   private void SetStatus(string status) => Dispatcher.UIThread.Post(() => Status = status);
 
   private void SetProgress(double value) => Dispatcher.UIThread.Post(() => Progress = value);
 
   private void AppendLog(string line) =>
-    Dispatcher.UIThread.Post(() => Log += line + Environment.NewLine);
+    Dispatcher.UIThread.Post(() => {
+      var next = Log + line + Environment.NewLine;
+      Log = next.Length > 48_000 ? next[^48_000..] : next;
+    });
 }

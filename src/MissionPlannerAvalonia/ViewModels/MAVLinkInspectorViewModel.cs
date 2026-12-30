@@ -71,69 +71,80 @@ public partial class MAVLinkInspectorViewModel : ViewModelBase, IDisposable {
   partial void OnIsPausedChanged(bool value) => OnPropertyChanged(nameof(PauseLabel));
 
   private void Rebuild() {
-    var filter = Filter?.Trim() ?? "";
+    try {
+      var filter = Filter?.Trim() ?? "";
 
-    foreach (var m in _mavi.GetPacketMessages()) {
-      var sysNode = GetOrAdd(_rootMap, Tree, m.sysid.ToString(),
-          () => new InspectorNode { Key = m.sysid.ToString(), Header = "Vehicle " + m.sysid });
+      foreach (var m in _mavi.GetPacketMessages()) {
+        if (m.data == null) {
+          continue;
+        }
+        var sysNode = GetOrAdd(_rootMap, Tree, m.sysid.ToString(),
+            () => new InspectorNode { Key = m.sysid.ToString(), Header = "Vehicle " + m.sysid });
 
-      var compKey = m.compid.ToString();
-      var compNode = GetOrAdd(sysNode.Map, sysNode.Children, compKey,
-          () => new InspectorNode {
-            Key = compKey,
-            Header = "Comp " + m.compid + " " + (MAVLink.MAV_COMPONENT)m.compid,
-          });
+        var compKey = m.compid.ToString();
+        var compNode = GetOrAdd(sysNode.Map, sysNode.Children, compKey,
+            () => new InspectorNode {
+              Key = compKey,
+              Header = "Comp " + m.compid + " " + (MAVLink.MAV_COMPONENT)m.compid,
+            });
 
-      if (filter.Length > 0 &&
-          m.msgtypename.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) {
-        continue;
-      }
+        if (filter.Length > 0 &&
+            m.msgtypename.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) {
+          continue;
+        }
 
-      var msgKey = m.msgid.ToString();
-      var msgNode = GetOrAdd(compNode.Map, compNode.Children, msgKey,
-          () => new InspectorNode { Key = msgKey, Header = m.msgtypename });
+        var msgKey = m.msgid.ToString();
+        var msgNode = GetOrAdd(compNode.Map, compNode.Children, msgKey,
+            () => new InspectorNode { Key = msgKey, Header = m.msgtypename });
 
-      var header = m.msgtypename + " (" +
-                   _mavi.SeenRate(m.sysid, m.compid, m.msgid).ToString("0.0 Hz") +
-                   ", #" + m.msgid + ") " +
-                   _mavi.SeenBps(m.sysid, m.compid, m.msgid).ToString("0Bps");
-      if (msgNode.Header != header) {
-        msgNode.Header = header;
-      }
+        var header = m.msgtypename + " (" +
+                     _mavi.SeenRate(m.sysid, m.compid, m.msgid).ToString("0.0 Hz") +
+                     ", #" + m.msgid + ") " +
+                     _mavi.SeenBps(m.sysid, m.compid, m.msgid).ToString("0Bps");
+        if (msgNode.Header != header) {
+          msgNode.Header = header;
+        }
 
-      var minfo = MAVLink.MAVLINK_MESSAGE_INFOS.GetMessageInfo(m.msgid);
-      if (minfo.type == null) {
-        continue;
-      }
+        var minfo = MAVLink.MAVLINK_MESSAGE_INFOS.GetMessageInfo(m.msgid);
+        if (minfo.type == null || !minfo.type.IsInstanceOfType(m.data)) {
+          continue;
+        }
 
-      foreach (var field in minfo.type.GetFields()) {
-        var fieldNode = GetOrAdd(msgNode.Map, msgNode.Children, field.Name,
-            () => new InspectorNode { Key = field.Name });
+        foreach (var field in minfo.type.GetFields()) {
+          var fieldNode = GetOrAdd(msgNode.Map, msgNode.Children, field.Name,
+              () => new InspectorNode { Key = field.Name });
 
-        object? value = field.GetValue(m.data);
-
-        if (field.Name == "time_unix_usec") {
-          var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+          object? value;
           try {
-            value = epoch.AddMilliseconds((ulong)value! / 1000);
+            value = field.GetValue(m.data);
           } catch {
+            continue;
           }
-        }
 
-        if (field.FieldType.IsArray && value is Array arr) {
-          if (field.Name is "param_id" or "text" or "model_name" or "vendor_name" or "uri" or
-              "cam_definition_uri") {
-            value = Encoding.ASCII.GetString((byte[])arr);
-          } else {
-            value = arr.Cast<object>().Aggregate("", (a, b) => a.Length == 0 ? b.ToString() : a + "," + b);
+          if (field.Name == "time_unix_usec" && value is ulong usec) {
+            var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            try {
+              value = epoch.AddMilliseconds(usec / 1000.0);
+            } catch {
+            }
           }
-        }
 
-        var text = string.Format("{0,-32} {1,20} {2,-20}", field.Name, value, field.FieldType);
-        if (fieldNode.Header != text) {
-          fieldNode.Header = text;
+          if (field.FieldType.IsArray && value is Array arr) {
+            if (arr is byte[] bytes && field.Name is "param_id" or "text" or "model_name"
+                or "vendor_name" or "uri" or "cam_definition_uri") {
+              value = Encoding.ASCII.GetString(bytes).TrimEnd('\0');
+            } else {
+              value = string.Join(",", arr.Cast<object?>().Select(b => b?.ToString() ?? ""));
+            }
+          }
+
+          var text = string.Format("{0,-32} {1,20} {2,-20}", field.Name, value, field.FieldType);
+          if (fieldNode.Header != text) {
+            fieldNode.Header = text;
+          }
         }
       }
+    } catch {
     }
   }
 

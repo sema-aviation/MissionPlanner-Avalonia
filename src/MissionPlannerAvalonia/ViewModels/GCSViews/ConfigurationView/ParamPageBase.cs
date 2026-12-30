@@ -42,7 +42,13 @@ public partial class ParamPageBase : ViewModelBase {
     }
 
     try {
-      await Task.Run(() => comPort.getParamListMavftp(comPort.MAV.sysid, comPort.MAV.compid));
+      await Task.Run(() => {
+        try {
+          comPort.getParamListMavftp(comPort.MAV.sysid, comPort.MAV.compid);
+        } catch {
+          comPort.getParamList();
+        }
+      });
     } catch (System.Exception ex) {
       await Services.Dialogs.Alert("Refresh failed", ex.Message);
       return;

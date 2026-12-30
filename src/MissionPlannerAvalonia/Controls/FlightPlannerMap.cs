@@ -53,6 +53,11 @@ public class FlightPlannerMap : MapControl {
 
   public event Action<int, double, double>? WaypointDragMoved;
   public event Action<int, double, double>? WaypointDragCommitted;
+  public event Action<IReadOnlyList<(int Seq, double Lat, double Lng)>>? WaypointsBatchMoved;
+  public event Action<IReadOnlyList<(int Seq, double Lat, double Lng)>>? WaypointsBatchCommitted;
+
+  private long _lastDragRedrawTick;
+  private const long _dragRedrawIntervalMs = 16;
 
   public event Action<double, double>? MapClicked;
 
@@ -91,9 +96,39 @@ public class FlightPlannerMap : MapControl {
     MapPointerMoved += OnMapPointerMoved;
     MapPointerReleased += OnMapPointerReleased;
 
-    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs()) };
     _timer.Tick += (_, _) => UpdateVehicle();
+  }
+
+  private static int ReadTimerIntervalMs() {
+    try {
+      return MissionPlanner.Utilities.Settings.Instance.GetBoolean("SlowMachine", false) ? 1000 : 300;
+    } catch {
+      return 300;
+    }
+  }
+
+  private double _lastVehLat = double.NaN;
+  private double _lastVehLng = double.NaN;
+  private double _lastVehYaw = double.NaN;
+
+  protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnAttachedToVisualTree(e);
+    AppState.PlannerSettingChanged += OnPlannerSettingChanged;
+    _timer.Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs());
     _timer.Start();
+  }
+
+  protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnDetachedFromVisualTree(e);
+    AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
+    _timer.Stop();
+  }
+
+  private void OnPlannerSettingChanged(string key) {
+    if (key == "SlowMachine") {
+      Dispatcher.UIThread.Post(() => _timer.Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs()));
+    }
   }
 
   public void SetWaypoints(
@@ -559,23 +594,43 @@ public class FlightPlannerMap : MapControl {
     }
   }
 
+  private void RedrawWaypointsThrottled() {
+    long now = Environment.TickCount64;
+    if (now - _lastDragRedrawTick < _dragRedrawIntervalMs) {
+      return;
+    }
+    _lastDragRedrawTick = now;
+    RedrawWaypoints();
+  }
+
   private void OnMapPointerMoved(object? sender, MapEventArgs e) {
     if (_groupDragging) {
       var (glng, glat) = SphericalMercator.ToLonLat(e.WorldPosition.X, e.WorldPosition.Y);
+      if (!double.IsFinite(glat) || !double.IsFinite(glng)) {
+        return;
+      }
       double dLat = glat - _groupOriginLat;
       double dLng = glng - _groupOriginLng;
       _didDrag = true;
+      var batch = new List<(int Seq, double Lat, double Lng)>(_groupSnapshot.Count);
       foreach (var kv in _groupSnapshot) {
         int gi = kv.Key;
-        double nlat = kv.Value.Lat + dLat;
-        double nlng = kv.Value.Lng + dLng;
+        double nlat = Math.Clamp(kv.Value.Lat + dLat, -85.0511, 85.0511);
+        double nlng = Math.Clamp(kv.Value.Lng + dLng, -180.0, 180.0);
         var gw = _wps[gi];
         gw.Lat = nlat;
         gw.Lng = nlng;
         _wps[gi] = gw;
-        WaypointDragMoved?.Invoke(gw.Seq, nlat, nlng);
+        batch.Add((gw.Seq, nlat, nlng));
       }
-      RedrawWaypoints();
+      if (WaypointsBatchMoved != null) {
+        WaypointsBatchMoved.Invoke(batch);
+      } else {
+        foreach (var item in batch) {
+          WaypointDragMoved?.Invoke(item.Seq, item.Lat, item.Lng);
+        }
+      }
+      RedrawWaypointsThrottled();
       e.Handled = true;
       return;
     }
@@ -592,23 +647,37 @@ public class FlightPlannerMap : MapControl {
     }
 
     var (lng, lat) = SphericalMercator.ToLonLat(e.WorldPosition.X, e.WorldPosition.Y);
+    if (!double.IsFinite(lat) || !double.IsFinite(lng)) {
+      return;
+    }
+    lat = Math.Clamp(lat, -85.0511, 85.0511);
+    lng = Math.Clamp(lng, -180.0, 180.0);
     _didDrag = true;
     var w = _wps[_dragIndex];
     w.Lat = lat;
     w.Lng = lng;
     _wps[_dragIndex] = w;
-    RedrawWaypoints();
+    RedrawWaypointsThrottled();
     WaypointDragMoved?.Invoke(w.Seq, lat, lng);
     e.Handled = true;
   }
 
   private void OnMapPointerReleased(object? sender, MapEventArgs e) {
     if (_groupDragging) {
+      var batch = new List<(int Seq, double Lat, double Lng)>(_groupSnapshot.Count);
       foreach (var kv in _groupSnapshot) {
         var gw = _wps[kv.Key];
-        WaypointDragCommitted?.Invoke(gw.Seq, gw.Lat, gw.Lng);
+        batch.Add((gw.Seq, gw.Lat, gw.Lng));
       }
       _groupDragging = false;
+      RedrawWaypoints();
+      if (WaypointsBatchCommitted != null) {
+        WaypointsBatchCommitted.Invoke(batch);
+      } else {
+        foreach (var item in batch) {
+          WaypointDragCommitted?.Invoke(item.Seq, item.Lat, item.Lng);
+        }
+      }
       e.Handled = true;
       return;
     }
@@ -629,8 +698,9 @@ public class FlightPlannerMap : MapControl {
     }
 
     var w = _wps[_dragIndex];
-    WaypointDragCommitted?.Invoke(w.Seq, w.Lat, w.Lng);
     _dragIndex = -1;
+    RedrawWaypoints();
+    WaypointDragCommitted?.Invoke(w.Seq, w.Lat, w.Lng);
     e.Handled = true;
   }
 
@@ -729,22 +799,43 @@ public class FlightPlannerMap : MapControl {
   }
 
   private void UpdateVehicle() {
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null || (cs.lat == 0 && cs.lng == 0)) {
+    if (!IsEffectivelyVisible) {
       return;
     }
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null || !double.IsFinite(cs.lat) || !double.IsFinite(cs.lng)
+          || (cs.lat == 0 && cs.lng == 0)) {
+        return;
+      }
 
-    var (x, y) = SphericalMercator.FromLonLat(cs.lng, cs.lat);
-    var pt = new MPoint(x, y);
-    _vehicle.Style = MavMarker.Vehicle(cs.yaw);
-    _vehicle.Clear();
-    _vehicle.Add(new PointFeature(pt));
-    _vehicle.DataHasChanged();
+      double lat = Math.Clamp(cs.lat, -85.0511, 85.0511);
+      double lng = Math.Clamp(cs.lng, -180.0, 180.0);
+      double yaw = double.IsFinite(cs.yaw) ? cs.yaw : 0;
+      if (_centered && lat == _lastVehLat && lng == _lastVehLng
+          && Math.Abs(yaw - _lastVehYaw) < 0.25) {
+        return;
+      }
+      _lastVehLat = lat;
+      _lastVehLng = lng;
+      _lastVehYaw = yaw;
 
-    if (!_centered) {
-      double res = 156543.03392804097 / Math.Pow(2, 16);
-      Map.Navigator.CenterOnAndZoomTo(pt, res);
-      _centered = true;
+      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
+      if (!double.IsFinite(x) || !double.IsFinite(y)) {
+        return;
+      }
+      var pt = new MPoint(x, y);
+      _vehicle.Style = MavMarker.Vehicle(yaw);
+      _vehicle.Clear();
+      _vehicle.Add(new PointFeature(pt));
+      _vehicle.DataHasChanged();
+
+      if (!_centered) {
+        double res = 156543.03392804097 / Math.Pow(2, 16);
+        Map.Navigator.CenterOnAndZoomTo(pt, res);
+        _centered = true;
+      }
+    } catch {
     }
   }
 

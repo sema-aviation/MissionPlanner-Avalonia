@@ -43,9 +43,17 @@ public partial class RawParamsViewModel : ViewModelBase {
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
   public RawParamsViewModel() {
-
-    if (!IsConnected && System.IO.File.Exists(CacheFilePath)) {
+    AppState.ConnectionChanged += OnConnectionChanged;
+    if (IsConnected && _comPort.MAV.param.Count > 0) {
+      LoadFromMav();
+    } else if (!IsConnected && System.IO.File.Exists(CacheFilePath)) {
       LoadSnapshotFile(CacheFilePath);
+    }
+  }
+
+  private void OnConnectionChanged() {
+    if (IsConnected && _comPort.MAV.param.Count > 0) {
+      Avalonia.Threading.Dispatcher.UIThread.Post(LoadFromMav);
     }
   }
 
@@ -65,8 +73,13 @@ public partial class RawParamsViewModel : ViewModelBase {
     }
 
     try {
-
-      await Task.Run(() => _comPort.getParamListMavftp(_comPort.MAV.sysid, _comPort.MAV.compid));
+      await Task.Run(() => {
+        try {
+          _comPort.getParamListMavftp(_comPort.MAV.sysid, _comPort.MAV.compid);
+        } catch {
+          _comPort.getParamList();
+        }
+      });
       LoadFromMav();
       await Services.Dialogs.Alert("Refresh parameters", $"Loaded {_all.Count} parameters.");
     } catch (Exception ex) {
@@ -146,10 +159,9 @@ public partial class RawParamsViewModel : ViewModelBase {
       return;
     }
     try {
-      _comPort.doCommand(
+      await Task.Run(() => _comPort.doCommand(
           _comPort.MAV.sysid, _comPort.MAV.compid, MAVLink.MAV_CMD.PREFLIGHT_STORAGE,
-          1, 0, 0, 0, 0, 0, 0
-      );
+          1, 0, 0, 0, 0, 0, 0));
       await Services.Dialogs.Alert("Commit to flash", "Commit-to-flash command sent.");
     } catch (Exception ex) {
       await Services.Dialogs.Alert("Commit failed", ex.Message);

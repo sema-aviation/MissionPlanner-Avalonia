@@ -7,9 +7,10 @@ using MissionPlanner.Comms;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigTerminalViewModel : ViewModelBase, IDisposable {
+public partial class ConfigTerminalViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
+  private bool _active;
 
   [ObservableProperty]
   private string _output = "";
@@ -18,17 +19,29 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IDisposable {
   private string _input = "";
 
   [ObservableProperty]
-  private string _status = "Open the link, then type a command and press Send.";
+  private string _status = "Terminal pauses live MAVLink polling while active.";
 
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
   public ConfigTerminalViewModel() {
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
     _timer.Tick += (_, _) => Pump();
+  }
+
+  public void OnActivated() {
+    _active = true;
     _timer.Start();
   }
 
+  public void OnDeactivated() {
+    _active = false;
+    _timer.Stop();
+  }
+
   private void Pump() {
+    if (!_active || !_comPort.giveComport) {
+      return;
+    }
     ICommsSerial port = _comPort.BaseStream;
     if (port == null || !port.IsOpen) {
       return;
@@ -42,7 +55,6 @@ public partial class ConfigTerminalViewModel : ViewModelBase, IDisposable {
         }
       }
     } catch {
-
     }
   }
 

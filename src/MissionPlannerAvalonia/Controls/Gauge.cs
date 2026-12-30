@@ -69,24 +69,37 @@ public class Gauge : Control {
   private const double _startDeg = 135;
   private const double _sweepDeg = 270;
 
+  private static readonly IBrush _faceBrush = new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x14));
+  private static readonly Pen _rimPen = new(new SolidColorBrush(Color.FromRgb(0x60, 0x60, 0x60)), 2);
+  private static readonly Pen _tickPen = new(Brushes.Gray, 1);
+  private static readonly Pen _majPen = new(Brushes.White, 2);
+
   private double Frac(double value) {
+    if (!double.IsFinite(value) || !double.IsFinite(Min) || !double.IsFinite(Max)) {
+      return 0;
+    }
     var range = Max - Min;
     return range <= 0 ? 0 : Math.Clamp((value - Min) / range, 0, 1);
+  }
+
+  private IBrush ResolveCapBrush() {
+    if (!string.IsNullOrEmpty(CapColor) && Color.TryParse(CapColor, out var parsed)) {
+      return new SolidColorBrush(parsed);
+    }
+    return Brushes.White;
   }
 
   public override void Render(DrawingContext ctx) {
     var w = Bounds.Width;
     var h = Bounds.Height;
     var size = Math.Min(w, h);
-    if (size <= 0) {
+    if (!double.IsFinite(size) || size <= 16) {
       return;
     }
     var c = new Point(w / 2, h / 2);
     var r = size / 2 - 4;
 
-    var face = new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x14));
-    var rim = new Pen(new SolidColorBrush(Color.FromRgb(0x60, 0x60, 0x60)), 2);
-    ctx.DrawEllipse(face, rim, c, r, r);
+    ctx.DrawEllipse(_faceBrush, _rimPen, c, r, r);
 
     if (Ranges != null) {
       foreach (var band in Ranges) {
@@ -95,7 +108,7 @@ public class Gauge : Control {
         if (f1 <= f0) {
           continue;
         }
-        var arcPen = new Pen(band.Color, r * 0.12);
+        var arcPen = new Pen(band.Color, Math.Max(1, r * 0.12));
         double rr = r * 0.86;
         var geo = new StreamGeometry();
         using (var g = geo.Open()) {
@@ -113,43 +126,40 @@ public class Gauge : Control {
       }
     }
 
-    var tickPen = new Pen(Brushes.Gray, 1);
-    var majPen = new Pen(Brushes.White, 2);
     for (int i = 0; i <= 10; i++) {
       var a = (_startDeg + _sweepDeg * i / 10.0) * Math.PI / 180.0;
       var outer = new Point(c.X + Math.Cos(a) * r, c.Y + Math.Sin(a) * r);
       var inner = new Point(c.X + Math.Cos(a) * (r - (i % 5 == 0 ? 12 : 7)),
                             c.Y + Math.Sin(a) * (r - (i % 5 == 0 ? 12 : 7)));
-      ctx.DrawLine(i % 5 == 0 ? majPen : tickPen, inner, outer);
+      ctx.DrawLine(i % 5 == 0 ? _majPen : _tickPen, inner, outer);
     }
 
+    var capBrush = ResolveCapBrush();
     double[] vals = { Value, Value2, Value3, Value4, Value5 };
     for (int n = 0; n < vals.Length; n++) {
-      if (double.IsNaN(vals[n])) {
+      if (!double.IsFinite(vals[n])) {
         continue;
       }
       var na = (_startDeg + _sweepDeg * Frac(vals[n])) * Math.PI / 180.0;
-      IBrush nb = n == 0 && !string.IsNullOrEmpty(CapColor)
-          ? new SolidColorBrush(Color.Parse(CapColor))
-          : _needleBrushes[n];
+      IBrush nb = n == 0 && !string.IsNullOrEmpty(CapColor) ? capBrush : _needleBrushes[n];
       var needle = new Pen(nb, 3);
       ctx.DrawLine(needle, c,
-          new Point(c.X + Math.Cos(na) * (r - 14), c.Y + Math.Sin(na) * (r - 14)));
+          new Point(c.X + Math.Cos(na) * Math.Max(1, r - 14), c.Y + Math.Sin(na) * Math.Max(1, r - 14)));
     }
-    var capBrush = string.IsNullOrEmpty(CapColor)
-        ? Brushes.White : (IBrush)new SolidColorBrush(Color.Parse(CapColor));
     ctx.DrawEllipse(capBrush, null, c, 4, 4);
 
-    Draw(ctx, Value.ToString("0.#"), size * 0.16, Brushes.White,
+    double displayVal = double.IsFinite(Value) ? Value : 0;
+    string label = Label ?? "";
+    Draw(ctx, displayVal.ToString("0.#", CultureInfo.InvariantCulture), size * 0.16, Brushes.White,
          new Point(c.X, c.Y + r * 0.42), true);
-    Draw(ctx, string.IsNullOrEmpty(Units) ? Label : $"{Label} ({Units})", size * 0.09,
+    Draw(ctx, string.IsNullOrEmpty(Units) ? label : $"{label} ({Units})", size * 0.09,
          Brushes.LightGray, new Point(c.X, c.Y + r * 0.66), true);
   }
 
-  private static void Draw(DrawingContext ctx, string text, double size, IBrush brush,
+  private static void Draw(DrawingContext ctx, string? text, double size, IBrush brush,
                            Point center, bool centered) {
-    var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                               Typeface.Default, size, brush);
+    var ft = new FormattedText(text ?? "", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                               Typeface.Default, Math.Max(1, size), brush);
     var origin = centered ? new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2) : center;
     ctx.DrawText(ft, origin);
   }

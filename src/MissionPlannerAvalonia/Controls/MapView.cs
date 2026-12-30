@@ -23,7 +23,9 @@ public class MapView : MapControl {
   private readonly DispatcherTimer _timer;
   private bool _centered;
   private MPoint? _lastTrackPt;
-  private readonly List<Coordinate> _trackPts = new();
+  private readonly Queue<Coordinate> _trackPts = new();
+  private bool _wasMapRotation;
+  private bool _settingsDirty;
 
   public (double Lat, double Lng) LastClickLatLng { get; private set; }
 
@@ -75,39 +77,161 @@ public class MapView : MapControl {
     map.Navigator.Limiter = new Mapsui.Limiting.ViewportLimiterKeepWithinExtent();
     Map = map;
 
-    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+    _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs()) };
     _timer.Tick += (_, _) => UpdateVehicle();
+  }
+
+  private static int ReadTimerIntervalMs() {
+    try {
+      return MissionPlanner.Utilities.Settings.Instance.GetBoolean("SlowMachine", false) ? 1000 : 300;
+    } catch {
+      return 300;
+    }
+  }
+
+  private double _lastLat = double.NaN;
+  private double _lastLng = double.NaN;
+  private double _lastYaw = double.NaN;
+  private double _lastRes = double.NaN;
+
+  protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnAttachedToVisualTree(e);
+    AppState.PlannerSettingChanged += OnPlannerSettingChanged;
+    _timer.Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs());
     _timer.Start();
+  }
+
+  protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e) {
+    base.OnDetachedFromVisualTree(e);
+    AppState.PlannerSettingChanged -= OnPlannerSettingChanged;
+    _timer.Stop();
+  }
+
+  private void OnPlannerSettingChanged(string key) {
+    if (key is "SlowMachine" or "NUM_tracklength" or "CHK_maprotation"
+        or "CHK_disttohomeflightdata" or "mapicondesc" or "GMapMarkerBase_Length"
+        or "GMapMarkerBase_DisplayCOG" or "GMapMarkerBase_DisplayHeading"
+        or "GMapMarkerBase_DisplayNavBearing" or "GMapMarkerBase_DisplayRadius"
+        or "GMapMarkerBase_DisplayTarget") {
+      Dispatcher.UIThread.Post(() => {
+        if (key == "SlowMachine") {
+          _timer.Interval = TimeSpan.FromMilliseconds(ReadTimerIntervalMs());
+        } else if (key == "NUM_tracklength") {
+          TrimTrackToConfiguredLength();
+        }
+        _settingsDirty = true;
+        UpdateVehicle();
+      });
+    }
+  }
+
+  internal static string FormatVehicleTooltip(string template, MissionPlanner.CurrentState cs) {
+    if (string.IsNullOrWhiteSpace(template)) {
+      return "";
+    }
+    double alt = double.IsFinite(cs.alt) ? cs.alt : 0;
+    double airspeed = double.IsFinite(cs.airspeed) ? cs.airspeed : 0;
+    double hdop = double.IsFinite(cs.gpshdop) ? cs.gpshdop : 0;
+    double batt = double.IsFinite(cs.battery_voltage) ? cs.battery_voltage : 0;
+    var inv = System.Globalization.CultureInfo.InvariantCulture;
+    return template
+        .Replace("{alt}", alt.ToString("0.0", inv))
+        .Replace("{altunit}", MissionPlanner.CurrentState.AltUnit ?? "m")
+        .Replace("{airspeed}", airspeed.ToString("0.0", inv))
+        .Replace("{speedunit}", MissionPlanner.CurrentState.SpeedUnit ?? "m/s")
+        .Replace("{sysid}", (AppState.comPort.MAV?.sysid ?? 0).ToString(inv))
+        .Replace("{satcount}", cs.satcount.ToString("0", inv))
+        .Replace("{gpshdop}", hdop.ToString("0.0", inv))
+        .Replace("{battery_voltage}", batt.ToString("0.0", inv));
   }
 
   public bool LiveVehicle { get; set; } = true;
 
   private void UpdateVehicle() {
-    if (!LiveVehicle) {
+    if (!LiveVehicle || !IsEffectivelyVisible) {
       return;
     }
-    var cs = AppState.comPort.MAV?.cs;
-    if (cs == null || (cs.lat == 0 && cs.lng == 0)) {
-      return;
-    }
+    try {
+      var cs = AppState.comPort.MAV?.cs;
+      if (cs == null || !double.IsFinite(cs.lat) || !double.IsFinite(cs.lng)
+          || (cs.lat == 0 && cs.lng == 0)) {
+        return;
+      }
 
-    var (x, y) = SphericalMercator.FromLonLat(cs.lng, cs.lat);
-    var pt = new MPoint(x, y);
-    _vehicle.Style = MavMarker.Vehicle(cs.yaw);
-    _vehicle.Clear();
-    _vehicle.Add(new PointFeature(pt));
+      double lat = Math.Clamp(cs.lat, -85.0511, 85.0511);
+      double lng = Math.Clamp(cs.lng, -180.0, 180.0);
+      double yaw = double.IsFinite(cs.yaw) ? cs.yaw : 0;
+      double resNow = Map.Navigator.Viewport.Resolution;
 
-    DrawBearingOverlays(cs, pt);
-    _vehicle.DataHasChanged();
+      if (!_settingsDirty && _centered && lat == _lastLat && lng == _lastLng
+          && Math.Abs(yaw - _lastYaw) < 0.25 && resNow == _lastRes) {
+        return;
+      }
+      _settingsDirty = false;
+      _lastLat = lat;
+      _lastLng = lng;
+      _lastYaw = yaw;
+      _lastRes = resNow;
 
-    AppendTrack(pt);
+      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
+      if (!double.IsFinite(x) || !double.IsFinite(y)) {
+        return;
+      }
+      var pt = new MPoint(x, y);
+      _vehicle.Style = MavMarker.Vehicle(yaw);
+      _vehicle.Clear();
+      var vehFeature = new PointFeature(pt);
+      var s = MissionPlanner.Utilities.Settings.Instance;
+      var tipTemplate = s.GetString("mapicondesc", "");
+      if (!string.IsNullOrWhiteSpace(tipTemplate)) {
+        vehFeature.Styles.Add(new LabelStyle {
+          Text = FormatVehicleTooltip(tipTemplate, cs),
+          ForeColor = Color.White,
+          BackColor = new Brush(new Color(0, 0, 0, 170)),
+          Font = new Font { Size = 10 },
+          Offset = new Offset(0, -24),
+        });
+      }
+      _vehicle.Add(vehFeature);
 
-    if (!_centered) {
-      double res = 156543.03392804097 / Math.Pow(2, 16);
-      Map.Navigator.CenterOnAndZoomTo(pt, res);
-      _centered = true;
-    } else if (AutoPan) {
-      Map.Navigator.CenterOn(pt);
+      if (!_centered) {
+        double res = 156543.03392804097 / Math.Pow(2, 16);
+        Map.Navigator.CenterOnAndZoomTo(pt, res);
+        _centered = true;
+      } else if (AutoPan) {
+        Map.Navigator.CenterOn(pt);
+      }
+
+      bool mapRot = s.GetBoolean("CHK_maprotation", false);
+      if (mapRot) {
+        Map.Navigator.RotateTo(-yaw);
+        _wasMapRotation = true;
+      } else if (_wasMapRotation) {
+        Map.Navigator.RotateTo(0);
+        _wasMapRotation = false;
+      }
+
+      if (s.GetBoolean("CHK_disttohomeflightdata", true)
+          && cs.HomeLocation != null
+          && double.IsFinite(cs.HomeLocation.Lat) && double.IsFinite(cs.HomeLocation.Lng)
+          && !(cs.HomeLocation.Lat == 0 && cs.HomeLocation.Lng == 0)) {
+        double hLat = Math.Clamp(cs.HomeLocation.Lat, -85.0511, 85.0511);
+        double hLng = Math.Clamp(cs.HomeLocation.Lng, -180.0, 180.0);
+        var (hx, hy) = SphericalMercator.FromLonLat(hLng, hLat);
+        if (double.IsFinite(hx) && double.IsFinite(hy)) {
+          var homeLine = new GeometryFeature {
+            Geometry = new LineString(new[] { new Coordinate(hx, hy), new Coordinate(pt.X, pt.Y) }),
+          };
+          homeLine.Styles.Add(_homeDistStyle);
+          _vehicle.Add(homeLine);
+        }
+      }
+
+      DrawBearingOverlays(cs, pt);
+      _vehicle.DataHasChanged();
+
+      AppendTrack(pt);
+    } catch {
     }
   }
 
@@ -130,16 +254,22 @@ public class MapView : MapControl {
   private static readonly VectorStyle _radiusStyle = new() {
     Line = new Pen(new Color(255, 105, 180), 2),
   };
+  private static readonly VectorStyle _homeDistStyle = new() {
+    Line = new Pen(new Color(255, 255, 255, 160), 1.5) { PenStyle = PenStyle.Dash },
+  };
 
   private void DrawBearingOverlays(MissionPlanner.CurrentState cs, MPoint pt) {
     double resMpp = Map.Navigator.Viewport.Resolution;
-    if (resMpp <= 0) {
+    if (!double.IsFinite(resMpp) || resMpp <= 0) {
       return;
     }
 
     var s = MissionPlanner.Utilities.Settings.Instance;
     double lenPx = s.GetInt32("GMapMarkerBase_Length", 500);
     double len = lenPx * resMpp;
+    if (!double.IsFinite(len) || len <= 0) {
+      return;
+    }
 
     if (s.GetBoolean("GMapMarkerBase_DisplayHeading", true)) {
       AddBearingLine(pt, cs.yaw, len, _headingStyle);
@@ -159,8 +289,14 @@ public class MapView : MapControl {
   }
 
   private void AddBearingLine(MPoint pt, double bearingDeg, double len, VectorStyle style) {
+    if (!double.IsFinite(bearingDeg) || !double.IsFinite(len)) {
+      return;
+    }
     double rad = bearingDeg * Math.PI / 180.0;
     var end = new MPoint(pt.X + Math.Sin(rad) * len, pt.Y + Math.Cos(rad) * len);
+    if (!double.IsFinite(end.X) || !double.IsFinite(end.Y)) {
+      return;
+    }
     var line = new GeometryFeature {
       Geometry = new LineString(new[] { new Coordinate(pt.X, pt.Y), new Coordinate(end.X, end.Y) }),
     };
@@ -169,14 +305,15 @@ public class MapView : MapControl {
   }
 
   private void AddRadiusArc(MPoint pt, double cogDeg, double radius, double resMpp) {
-    if (Math.Abs(radius) <= 1) {
+    if (!double.IsFinite(cogDeg) || !double.IsFinite(radius) || !double.IsFinite(resMpp)
+        || resMpp <= 0 || Math.Abs(radius) <= 1) {
       return;
     }
 
     const double desiredLeadDist = 100.0;
     double m2pixelwidth = 1.0 / resMpp;
     double alpha = desiredLeadDist * m2pixelwidth / radius * (180.0 / Math.PI);
-    if (Math.Abs(alpha) <= 1) {
+    if (!double.IsFinite(alpha) || Math.Abs(alpha) <= 1) {
       return;
     }
     alpha = Math.Clamp(alpha, -360.0, 360.0);
@@ -198,27 +335,65 @@ public class MapView : MapControl {
     _vehicle.Add(arc);
   }
 
+  private static int ReadTrackLength() {
+    try {
+      return Math.Clamp(MissionPlanner.Utilities.Settings.Instance.GetInt32("NUM_tracklength", 200), 0, 10000);
+    } catch {
+      return 200;
+    }
+  }
+
+  private void TrimTrackToConfiguredLength() {
+    int maxPts = ReadTrackLength();
+    if (maxPts <= 0) {
+      ClearTrack();
+      return;
+    }
+    bool trimmed = false;
+    while (_trackPts.Count > maxPts) {
+      _trackPts.Dequeue();
+      trimmed = true;
+    }
+    if (trimmed) {
+      RebuildTrackLayer();
+    }
+  }
+
+  private void RebuildTrackLayer() {
+    _track.Clear();
+    if (_trackPts.Count >= 2) {
+      var line = new GeometryFeature { Geometry = new LineString(_trackPts.ToArray()) };
+      line.Styles.Add(_trackStyle);
+      _track.Add(line);
+    }
+    _track.DataHasChanged();
+  }
+
   private void AppendTrack(MPoint pt) {
+    int maxPts = ReadTrackLength();
+    if (maxPts <= 0) {
+      if (_trackPts.Count > 0) {
+        ClearTrack();
+      }
+      return;
+    }
+
     if (_lastTrackPt is { } prev) {
       double dx = pt.X - prev.X, dy = pt.Y - prev.Y;
-      if (Math.Sqrt(dx * dx + dy * dy) < 0.5) {
+      if (dx * dx + dy * dy < 0.25) {
         return;
       }
     }
     _lastTrackPt = pt;
-    _trackPts.Add(new Coordinate(pt.X, pt.Y));
-    if (_trackPts.Count > 5000) {
-      _trackPts.RemoveAt(0);
+    _trackPts.Enqueue(new Coordinate(pt.X, pt.Y));
+    while (_trackPts.Count > maxPts) {
+      _trackPts.Dequeue();
     }
     if (_trackPts.Count < 2) {
       return;
     }
 
-    var line = new GeometryFeature { Geometry = new LineString(_trackPts.ToArray()) };
-    line.Styles.Add(_trackStyle);
-    _track.Clear();
-    _track.Add(line);
-    _track.DataHasChanged();
+    RebuildTrackLayer();
   }
 
   public void ShowStaticTrack(IReadOnlyList<(double Lat, double Lng)> pts) {
@@ -228,22 +403,23 @@ public class MapView : MapControl {
       _track.DataHasChanged();
       return;
     }
+    Coordinate? first = null;
     foreach (var (lat, lng) in pts) {
-      if (lat == 0 && lng == 0) {
+      if (!double.IsFinite(lat) || !double.IsFinite(lng) || (lat == 0 && lng == 0)) {
         continue;
       }
-      var (x, y) = SphericalMercator.FromLonLat(lng, lat);
-      _trackPts.Add(new Coordinate(x, y));
+      var (x, y) = SphericalMercator.FromLonLat(Math.Clamp(lng, -180.0, 180.0), Math.Clamp(lat, -85.0511, 85.0511));
+      if (!double.IsFinite(x) || !double.IsFinite(y)) {
+        continue;
+      }
+      var c = new Coordinate(x, y);
+      first ??= c;
+      _trackPts.Enqueue(c);
     }
-    if (_trackPts.Count >= 2) {
-      var line = new GeometryFeature { Geometry = new LineString(_trackPts.ToArray()) };
-      line.Styles.Add(_trackStyle);
-      _track.Add(line);
-    }
-    _track.DataHasChanged();
-    if (_trackPts.Count > 0) {
+    RebuildTrackLayer();
+    if (first != null) {
       double res = 156543.03392804097 / Math.Pow(2, 15);
-      Map.Navigator.CenterOnAndZoomTo(new MPoint(_trackPts[0].X, _trackPts[0].Y), res);
+      Map.Navigator.CenterOnAndZoomTo(new MPoint(first.X, first.Y), res);
       _centered = true;
     }
   }

@@ -7,7 +7,7 @@ using MissionPlanner.ArduPilot;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IDisposable {
+public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private const double _sliderMin = 0;
   private const double _sliderMax = 100;
 
@@ -112,8 +112,14 @@ public partial class ConfigAntennaTrackerParamViewModel : ParamPageBase, IDispos
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
     _timer.Tick += (_, _) => Tick();
+  }
+
+  public void OnActivated() {
+    Tick();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   protected override void OnRefreshed() {
     Setup();

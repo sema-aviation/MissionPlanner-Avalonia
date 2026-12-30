@@ -25,23 +25,30 @@ public class Hsi : Control {
   }
   public double WpDist { get => GetValue(WpDistProperty); set => SetValue(WpDistProperty, value); }
 
+  private static readonly IBrush _bgBrush = new SolidColorBrush(Color.FromRgb(0x10, 0x10, 0x10));
+  private static readonly Pen _rimPen = new(Brushes.DimGray, 2);
   private static readonly Pen _whitePen = new(Brushes.White, 1);
+  private static readonly Pen _whitePen2 = new(Brushes.White, 2);
+  private static readonly Pen _orangePen = new(Brushes.DarkOrange, 2);
 
   public override void Render(DrawingContext ctx) {
     double w = Bounds.Width, h = Bounds.Height;
     double size = Math.Min(w, h);
-    if (size <= 0) {
+    if (!double.IsFinite(size) || size <= 16) {
       return;
     }
+    double heading = double.IsFinite(Heading) ? Heading : 0;
+    double navHeading = double.IsFinite(NavHeading) ? NavHeading : 0;
+    double wpDist = double.IsFinite(WpDist) ? WpDist : 0;
+
     var c = new Point(w / 2, h / 2);
     double rInside = size / 3.6;
     double rOutside = size / 2.2;
-    double font = size / 14;
+    double font = Math.Max(1, size / 14);
 
-    ctx.DrawEllipse(new SolidColorBrush(Color.FromRgb(0x10, 0x10, 0x10)),
-        new Pen(Brushes.DimGray, 2), c, rOutside + font, rOutside + font);
+    ctx.DrawEllipse(_bgBrush, _rimPen, c, rOutside + font, rOutside + font);
 
-    using (ctx.PushTransform(Matrix.CreateRotation(-Heading * Math.PI / 180.0, c))) {
+    using (ctx.PushTransform(Matrix.CreateRotation(-heading * Math.PI / 180.0, c))) {
       for (int a = 0; a < 360; a += 5) {
         double rad = a * Math.PI / 180.0;
 
@@ -65,16 +72,15 @@ public class Hsi : Control {
     }
 
     double s = size / 200.0;
-    var or = new Pen(Brushes.DarkOrange, 2);
-    ctx.DrawLine(or, new Point(c.X, c.Y + 30 * s), new Point(c.X, c.Y - 10 * s));
-    ctx.DrawLine(or, new Point(c.X - 30 * s, c.Y), new Point(c.X + 30 * s, c.Y));
-    ctx.DrawLine(or, new Point(c.X - 10 * s, c.Y + 25 * s), new Point(c.X + 10 * s, c.Y + 25 * s));
+    ctx.DrawLine(_orangePen, new Point(c.X, c.Y + 30 * s), new Point(c.X, c.Y - 10 * s));
+    ctx.DrawLine(_orangePen, new Point(c.X - 30 * s, c.Y), new Point(c.X + 30 * s, c.Y));
+    ctx.DrawLine(_orangePen, new Point(c.X - 10 * s, c.Y + 25 * s), new Point(c.X + 10 * s, c.Y + 25 * s));
 
-    ctx.DrawLine(new Pen(Brushes.White, 2),
+    ctx.DrawLine(_whitePen2,
         new Point(c.X, c.Y - rOutside), new Point(c.X, c.Y - rInside));
 
     using (ctx.PushTransform(
-        Matrix.CreateRotation((NavHeading - Heading) * Math.PI / 180.0, c))) {
+        Matrix.CreateRotation((navHeading - heading) * Math.PI / 180.0, c))) {
       var bug = new StreamGeometry();
       using (var g = bug.Open()) {
         g.BeginFigure(new Point(c.X - 5, c.Y - rOutside), false);
@@ -86,13 +92,13 @@ public class Hsi : Control {
         g.LineTo(new Point(c.X + 5, c.Y - rOutside));
         g.EndFigure(false);
       }
-      ctx.DrawGeometry(null, or, bug);
+      ctx.DrawGeometry(null, _orangePen, bug);
     }
 
-    DrawCenter(ctx, $"{((int)Math.Round(Heading) % 360 + 360) % 360:000}",
+    DrawCenter(ctx, $"{((int)Math.Round(heading) % 360 + 360) % 360:000}",
         new Point(c.X, c.Y - rInside / 2), font * 1.1, Brushes.White);
-    if (WpDist > 0) {
-      DrawCenter(ctx, $"{WpDist:0} m", new Point(c.X, c.Y + rInside / 2), font, Brushes.Cyan);
+    if (wpDist > 0) {
+      DrawCenter(ctx, $"{wpDist:0} m", new Point(c.X, c.Y + rInside / 2), font, Brushes.Cyan);
     }
   }
 

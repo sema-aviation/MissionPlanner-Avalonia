@@ -76,17 +76,6 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
     UserMessage = "";
     Log = "";
     try {
-      AppendLog("Sending accel calibration command…");
-      bool ok = await Task.Run(() => _comPort.doCommand(
-          (byte)_comPort.sysidcurrent,
-          (byte)_comPort.compidcurrent,
-          MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,
-          0, 0, 0, 0, 1, 0, 0));
-      if (!ok) {
-        await Dialogs.Alert("Error", "Command Failed");
-        return;
-      }
-
       _inCalibrate = true;
       _sub1 = _comPort.SubscribeToPacketType(
           MAVLink.MAVLINK_MSG_ID.STATUSTEXT,
@@ -98,35 +87,51 @@ public partial class ConfigAccelCalibrationViewModel : ViewModelBase, IDisposabl
           ReceivedPacket,
           (byte)_comPort.sysidcurrent,
           (byte)_comPort.compidcurrent);
+
+      AppendLog("Sending accel calibration command…");
+      bool ok = await Task.Run(() => _comPort.doCommand(
+          (byte)_comPort.sysidcurrent,
+          (byte)_comPort.compidcurrent,
+          MAVLink.MAV_CMD.PREFLIGHT_CALIBRATION,
+          0, 0, 0, 0, 1, 0, 0));
+      if (!ok) {
+        StopCalibration();
+        await Dialogs.Alert("Error", "Command Failed");
+        return;
+      }
+
       AccelButtonText = "Click when Done";
     } catch (Exception) {
-      _inCalibrate = false;
+      StopCalibration();
       await Dialogs.Alert("Error", "Failed to level");
     }
   }
 
   private bool ReceivedPacket(MAVLink.MAVLinkMessage arg) {
-    if (arg.msgid == (uint)MAVLink.MAVLINK_MSG_ID.STATUSTEXT) {
-      var message = Encoding.ASCII.GetString(arg.ToStructure<MAVLink.mavlink_statustext_t>().text)
-          .TrimEnd('\0');
-      UpdateUserMessage(message);
+    try {
+      if (arg.msgid == (uint)MAVLink.MAVLINK_MSG_ID.STATUSTEXT) {
+        var message = Encoding.ASCII.GetString(arg.ToStructure<MAVLink.mavlink_statustext_t>().text)
+            .TrimEnd('\0');
+        UpdateUserMessage(message);
 
-      if (message.ToLower().Contains("calibration successful")
-          || message.ToLower().Contains("calibration failed")) {
-        Dispatcher.UIThread.Post(() => {
-          AccelButtonText = "Done";
-          AccelButtonEnabled = false;
-        });
-        StopCalibration();
+        if (message.Contains("calibration successful", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("calibration failed", StringComparison.OrdinalIgnoreCase)) {
+          Dispatcher.UIThread.Post(() => {
+            AccelButtonText = "Done";
+            AccelButtonEnabled = false;
+            StopCalibration();
+          });
+        }
       }
-    }
 
-    if (arg.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG) {
-      var message = arg.ToStructure<MAVLink.mavlink_command_long_t>();
-      if (message.command == (ushort)MAVLink.MAV_CMD.ACCELCAL_VEHICLE_POS) {
-        _pos = (MAVLink.ACCELCAL_VEHICLE_POS)message.param1;
-        UpdateUserMessage("Please place vehicle " + _pos);
+      if (arg.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG) {
+        var message = arg.ToStructure<MAVLink.mavlink_command_long_t>();
+        if (message.command == (ushort)MAVLink.MAV_CMD.ACCELCAL_VEHICLE_POS) {
+          _pos = (MAVLink.ACCELCAL_VEHICLE_POS)message.param1;
+          UpdateUserMessage("Please place vehicle " + _pos);
+        }
       }
+    } catch {
     }
 
     return true;
@@ -660,51 +665,45 @@ public partial class ConfigCompassViewModel : ParamPageBase, IDisposable {
   }
 
   private bool ReceivedPacket(MAVLink.MAVLinkMessage packet) {
-    if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS) {
-      var obj = (MAVLink.mavlink_mag_cal_progress_t)packet.data;
-      Dispatcher.UIThread.Post(() => {
-        if (obj.compass_id == 0) {
-          Prog1 = obj.completion_pct;
+    try {
+      if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_PROGRESS
+          && packet.data is MAVLink.mavlink_mag_cal_progress_t prog) {
+        Dispatcher.UIThread.Post(() => {
+          if (prog.compass_id == 0) {
+            Prog1 = prog.completion_pct;
+          } else if (prog.compass_id == 1) {
+            Prog2 = prog.completion_pct;
+          } else if (prog.compass_id == 2) {
+            Prog3 = prog.completion_pct;
+          }
+        });
+      } else if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT
+          && packet.data is MAVLink.mavlink_mag_cal_report_t rep) {
+        if (rep.compass_id == 0 && rep.ofs_x == 0) {
+          return true;
         }
 
-        if (obj.compass_id == 1) {
-          Prog2 = obj.completion_pct;
-        }
+        Dispatcher.UIThread.Post(() => {
+          if (rep.compass_id == 0) {
+            Prog1 = 100;
+          } else if (rep.compass_id == 1) {
+            Prog2 = 100;
+          } else if (rep.compass_id == 2) {
+            Prog3 = 100;
+          }
 
-        if (obj.compass_id == 2) {
-          Prog3 = obj.completion_pct;
-        }
-      });
-    } else if (packet.msgid == (byte)MAVLink.MAVLINK_MSG_ID.MAG_CAL_REPORT) {
-      var obj = (MAVLink.mavlink_mag_cal_report_t)packet.data;
-      if (obj.compass_id == 0 && obj.ofs_x == 0) {
-        return true;
+          MagResult +=
+              $"id:{rep.compass_id} x:{rep.ofs_x:0.0} y:{rep.ofs_y:0.0} z:{rep.ofs_z:0.0} "
+              + $"fit:{rep.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)rep.cal_status}\n";
+
+          if (rep.autosaved == 1 && !_rebootRequired) {
+            _rebootRequired = true;
+            MagResult += "Calibration saved. Please reboot the autopilot.\n";
+            _ = Dialogs.Alert("Mag Cal", "Please reboot the autopilot once all compasses finish.");
+          }
+        });
       }
-
-      Dispatcher.UIThread.Post(() => {
-        if (obj.compass_id == 0) {
-          Prog1 = 100;
-        }
-
-        if (obj.compass_id == 1) {
-          Prog2 = 100;
-        }
-
-        if (obj.compass_id == 2) {
-          Prog3 = 100;
-        }
-
-        MagResult +=
-            $"id:{obj.compass_id} x:{obj.ofs_x:0.0} y:{obj.ofs_y:0.0} z:{obj.ofs_z:0.0} "
-            + $"fit:{obj.fitness:0.0} {(MAVLink.MAG_CAL_STATUS)obj.cal_status}\n";
-
-        if (obj.autosaved == 1) {
-          MagResult += "Calibration saved. Please reboot the autopilot.\n";
-          StopCal();
-          _rebootRequired = true;
-          _ = Dialogs.Alert("Mag Cal", "Please reboot the autopilot");
-        }
-      });
+    } catch {
     }
 
     return true;
@@ -849,6 +848,13 @@ public partial class ConfigESCCalibrationViewModel : ParamPageBase {
       return;
     }
 
+    bool okConfirm = await Dialogs.Confirm(
+        "ESC Calibration — DANGER",
+        "Ensure ALL PROPELLERS ARE REMOVED before setting ESC_CALIBRATION = 3. Continue?");
+    if (!okConfirm) {
+      return;
+    }
+
     try {
       bool ok = await Task.Run(() => comPort.setParam(
           (byte)comPort.sysidcurrent, (byte)comPort.compidcurrent, "ESC_CALIBRATION", 3));
@@ -953,12 +959,12 @@ public partial class ConfigMotorTestViewModel : ViewModelBase {
       return;
     }
 
-    if (ThrottlePercent >= 20) {
-      Status = "Throttle percent above 20, too high.";
+    if (ThrottlePercent < 5 || ThrottlePercent > 20) {
+      Status = "Throttle percent must be between 5% and 20% to set MOT_SPIN_MIN.";
       return;
     }
 
-    double value = ((int)(_comPort.MAV.param["MOT_SPIN_MIN"].Value * 100) + 3) / 100.0;
+    double value = Math.Round(Math.Clamp((ThrottlePercent + 3) / 100.0, 0.05, 0.25), 2);
     bool ok = await SetParam("MOT_SPIN_MIN", value);
     Status = ok ? $"MOT_SPIN_MIN set to {value:0.00}." : "Failed to set MOT_SPIN_MIN.";
   }

@@ -196,7 +196,7 @@ public partial class SikRadioViewModel : ViewModelBase {
   private void RefreshPorts() {
     var current = SelectedPort;
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().OrderBy(p => p)) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 
@@ -493,20 +493,29 @@ public partial class SikRadioViewModel : ViewModelBase {
         }
 
         var fw = System.IO.Path.GetTempFileName();
-        AppendLog("Downloading " + url);
-        if (!MissionPlanner.Utilities.Download.getFilefromNet(url, fw)) {
-          SetStatus("Firmware download failed");
-          AppendLog("Could not download firmware — aborted before erase.");
-          return;
+        try {
+          AppendLog("Downloading " + url);
+          if (!MissionPlanner.Utilities.Download.getFilefromNet(url, fw)) {
+            SetStatus("Firmware download failed");
+            AppendLog("Could not download firmware — aborted before erase.");
+            return;
+          }
+
+          var ihex = new MissionPlanner.Radio.IHex();
+          ihex.load(fw);
+          AppendLog($"Loaded {ihex.Count} hex blocks. Erasing + programming…");
+          up.upload(boot, ihex);
+
+          SetStatus("Firmware programmed");
+          AppendLog("Firmware programmed + verified. Radio rebooted.");
+        } finally {
+          try {
+            if (System.IO.File.Exists(fw)) {
+              System.IO.File.Delete(fw);
+            }
+          } catch {
+          }
         }
-
-        var ihex = new MissionPlanner.Radio.IHex();
-        ihex.load(fw);
-        AppendLog($"Loaded {ihex.Count} hex blocks. Erasing + programming…");
-        up.upload(boot, ihex);
-
-        SetStatus("Firmware programmed");
-        AppendLog("Firmware programmed + verified. Radio rebooted.");
       } catch (Exception ex) {
         AppendLog("Upload error: " + ex.Message);
         SetStatus("Upload failed — power-cycle the radio and retry");

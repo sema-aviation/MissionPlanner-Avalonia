@@ -10,7 +10,8 @@ public class SetupViewModel : BackstageViewModel {
   private static bool IsHeli() =>
       IsCopter() && AppState.comPort.MAV.param.ContainsKey("H_SWASH_TYPE");
 
-  public SetupViewModel() : base(persistKey: "setup_lastpage") {
+  public SetupViewModel(ConfigParamLoadingViewModel? sharedParamLoading = null)
+      : base(persistKey: "setup_lastpage", sharedParamLoading: sharedParamLoading) {
     Add("Install Firmware", () => new InstallFirmwareViewModel());
     Add("Install Firmware Legacy", () => new ConfigFirmwareLegacyViewModel(), badge: "DEPRECATED");
     Add("Secure", () => new ConfigSecureApViewModel());

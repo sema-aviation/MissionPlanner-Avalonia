@@ -5,7 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigRangeFinderViewModel : ParamPageBase, IDisposable {
+public partial class ConfigRangeFinderViewModel : ParamPageBase, IBackstageLifecycle, IDisposable {
   private readonly DispatcherTimer _timer;
 
   [ObservableProperty]
@@ -47,8 +47,14 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
     _timer.Tick += (_, _) => Tick();
+  }
+
+  public void OnActivated() {
+    Tick();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   protected override void OnRefreshed() {
     Setup();
@@ -73,15 +79,16 @@ public partial class ConfigRangeFinderViewModel : ParamPageBase, IDisposable {
 
   [RelayCommand]
   [Obsolete]
-  private void TeraRangerPreset() {
+  private async System.Threading.Tasks.Task TeraRangerPreset() {
     if (comPort.BaseStream?.IsOpen != true) {
       PresetStatus = "offline";
       return;
     }
     try {
-
-      comPort.setParam("RNGFND1_MAX_CM", 100);
-      comPort.setParam("RNGFND1_MIN_CM", 20);
+      await AppState.RunMavCommandAsync(() => {
+        comPort.setParam("RNGFND1_MAX_CM", 100);
+        comPort.setParam("RNGFND1_MIN_CM", 20);
+      });
       Min.Reload();
       Max.Reload();
       PresetStatus = "✓";

@@ -7,6 +7,7 @@ using MoonSharp.Interpreter;
 namespace MissionPlannerAvalonia.Services;
 
 public class LuaScriptHost {
+  private readonly object _ctsLock = new();
   private CancellationTokenSource? _cts;
   private int _running;
 
@@ -25,12 +26,17 @@ public class LuaScriptHost {
       return Task.CompletedTask;
     }
 
-    _cts = new CancellationTokenSource();
-    var token = _cts.Token;
+    var cts = new CancellationTokenSource();
+    lock (_ctsLock) {
+      _cts = cts;
+    }
+    var token = cts.Token;
 
     return Task.Run(() => {
       try {
-        var script = new Script();
+        // Strict soft sandbox: disables OS_System (os.execute/remove), IO (io.open/popen),
+        // LoadMethods (dofile/loadfile), and Debug modules.
+        var script = new Script(CoreModules.Preset_SoftSandbox);
         script.Options.DebugPrint = s => Emit(s);
         RegisterGlobals(script, token);
         var result = script.DoString(code);
@@ -46,31 +52,35 @@ public class LuaScriptHost {
         Emit("Error: " + ex.Message);
       } finally {
         Volatile.Write(ref _running, 0);
-        _cts?.Dispose();
-        _cts = null;
+        lock (_ctsLock) {
+          if (ReferenceEquals(_cts, cts)) {
+            _cts = null;
+          }
+        }
+        cts.Dispose();
       }
     });
   }
 
   public void Abort() {
-    _cts?.Cancel();
+    lock (_ctsLock) {
+      try {
+        _cts?.Cancel();
+      } catch (ObjectDisposedException) {
+      }
+    }
   }
 
   private void RegisterGlobals(Script script, CancellationToken token) {
     try {
-      UserData.RegisterAssembly(typeof(MissionPlanner.MAVLinkInterface).Assembly);
-    } catch {
-    }
-    try {
-      UserData.RegisterType<MissionPlanner.MAVLinkInterface>();
+      UserData.RegisterType<MissionPlanner.CurrentState>();
     } catch {
     }
     try {
       var comPort = AppState.comPort;
-      script.Globals["comPort"] = comPort;
       script.Globals["cs"] = comPort.MAV.cs;
     } catch (Exception ex) {
-      Emit("Vehicle binding unavailable: " + ex.Message);
+      Emit("Vehicle telemetry binding unavailable: " + ex.Message);
     }
     script.Globals["mp_should_abort"] = (Func<bool>)(() => token.IsCancellationRequested);
     script.Globals["mp_check_abort"] = (Action)(() => {

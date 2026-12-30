@@ -7,9 +7,10 @@ using MissionPlanner;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigParamLoadingViewModel : ViewModelBase, IDisposable {
+public partial class ConfigParamLoadingViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
+  private bool _disposed;
 
   [ObservableProperty]
   private int _progressPercent;
@@ -26,28 +27,54 @@ public partial class ConfigParamLoadingViewModel : ViewModelBase, IDisposable {
   public ConfigParamLoadingViewModel() {
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
     _timer.Tick += (_, _) => Tick();
-    _timer.Start();
     Tick();
   }
 
+  public void OnActivated() {
+    if (_disposed) {
+      return;
+    }
+    Tick();
+    _timer.Start();
+  }
+
+  public void OnDeactivated() {
+    _timer.Stop();
+  }
+
   private void Tick() {
-    var reported = _comPort.MAV.param.TotalReported;
-    var received = _comPort.MAV.param.TotalReceived;
-    ProgressPercent = reported > 0 ? (int)Math.Min(100, received * 100.0 / reported) : 0;
-    Count = received + " / " + reported;
-    if (GotAllParams && reported > 0) {
-      Status = "All parameters loaded.";
+    try {
+      var reported = _comPort.MAV.param.TotalReported;
+      var received = _comPort.MAV.param.TotalReceived;
+      ProgressPercent = reported > 0 ? (int)Math.Min(100, received * 100.0 / reported) : 0;
+      Count = received + " / " + reported;
+      if (GotAllParams && reported > 0) {
+        Status = "All parameters loaded.";
+      }
+    } catch {
     }
   }
 
   [RelayCommand]
   private async Task Retry() {
+    if (!AppState.IsConnected) {
+      Status = "Not connected.";
+      return;
+    }
     Status = "Requesting parameters…";
-
-    await Task.Run(() => _comPort.getParamListMavftp(_comPort.MAV.sysid, _comPort.MAV.compid));
+    try {
+      await Task.Run(() => _comPort.getParamList());
+      Tick();
+    } catch (Exception ex) {
+      Status = "Retry failed: " + ex.Message;
+    }
   }
 
   public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
     _timer.Stop();
   }
 }

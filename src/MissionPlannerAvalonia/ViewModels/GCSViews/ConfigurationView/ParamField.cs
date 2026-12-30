@@ -112,13 +112,16 @@ public partial class ParamField : ObservableObject {
     double min = Min,
         max = Max,
         inc = Increment;
-    if (ParameterMetaDataRepository.GetParameterRange(name, ref min, ref max, fw)) {
-      Min = min;
-      Max = max;
-      _hasRange = true;
-    }
-    if (ParameterMetaDataRepository.GetParameterIncrement(name, ref inc, fw)) {
-      Increment = inc;
+    try {
+      if (ParameterMetaDataRepository.GetParameterRange(name, ref min, ref max, fw)) {
+        Min = min;
+        Max = max;
+        _hasRange = true;
+      }
+      if (ParameterMetaDataRepository.GetParameterIncrement(name, ref inc, fw)) {
+        Increment = inc;
+      }
+    } catch {
     }
 
     Reload();
@@ -126,24 +129,50 @@ public partial class ParamField : ObservableObject {
 
   public void Reload() {
     _suppress = true;
-    if (Exists) {
-      var v = _comPort.MAV.param[Name].Value;
-      Value = v;
-      Checked = v != 0;
-      SelectedOption = Options.FirstOrDefault(o => o.Value == (int)Math.Round(v));
-      if (IsBitmask) {
-        long iv = (long)Math.Round(v);
-        foreach (var b in BitOptions) {
-          b.IsSet = (iv & b.Mask) != 0;
+    try {
+      if (Exists) {
+        var v = _comPort.MAV.param[Name].Value;
+        if (double.IsFinite(v)) {
+          Value = v;
+          Checked = v != 0;
+          SelectedOption = Options.FirstOrDefault(o => o.Value == (int)Math.Round(v));
+          if (IsBitmask) {
+            long iv = (long)Math.Round(v);
+            foreach (var b in BitOptions) {
+              b.IsSet = (iv & b.Mask) != 0;
+            }
+            OnPropertyChanged(nameof(BitmaskSummary));
+          }
+          Status = "";
+        } else {
+          Status = "invalid";
         }
-        OnPropertyChanged(nameof(BitmaskSummary));
+      } else {
+        Status = "n/a";
       }
-      Status = "";
-    } else {
+    } catch {
       Status = "n/a";
+    } finally {
+      _suppress = false;
     }
-    _suppress = false;
     OnPropertyChanged(nameof(IsOutOfRange));
+  }
+
+  [Obsolete]
+  public void SetOptionByValue(int optionValue) {
+    if (IsCombo) {
+      var opt = Options.FirstOrDefault(o => o.Value == optionValue);
+      if (opt != null) {
+        SelectedOption = opt;
+        return;
+      }
+      _suppress = true;
+      Value = optionValue;
+      _suppress = false;
+      Push(optionValue);
+      return;
+    }
+    Value = optionValue;
   }
 
   [Obsolete]
@@ -168,25 +197,37 @@ public partial class ParamField : ObservableObject {
   [Obsolete]
   partial void OnValueChanged(double value) {
     OnPropertyChanged(nameof(IsOutOfRange));
-    if (IsNumeric)
+    if (IsNumeric) {
       Push(value);
+    }
   }
 
   [Obsolete]
   partial void OnCheckedChanged(bool value) {
-    if (IsBool)
-      Push(value ? 1 : 0);
+    if (!IsBool) {
+      return;
+    }
+    double v = value ? 1 : 0;
+    _suppress = true;
+    Value = v;
+    _suppress = false;
+    Push(v);
   }
 
   [Obsolete]
   partial void OnSelectedOptionChanged(ParamOption? value) {
-    if (IsCombo && value != null)
-      Push(value.Value);
+    if (!IsCombo || value == null) {
+      return;
+    }
+    _suppress = true;
+    Value = value.Value;
+    _suppress = false;
+    Push(value.Value);
   }
 
   [Obsolete]
   private async void Push(double v) {
-    if (_suppress) {
+    if (_suppress || !double.IsFinite(v)) {
       return;
     }
 

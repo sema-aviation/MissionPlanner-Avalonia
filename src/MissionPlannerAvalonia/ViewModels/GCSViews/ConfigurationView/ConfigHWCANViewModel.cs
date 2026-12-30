@@ -52,9 +52,15 @@ public partial class ConfigHWCANViewModel : ViewModelBase {
       Status = "offline";
       return;
     }
+    int val = value.Value;
+    _ = SetCanEnableAsync(val);
+  }
+
+  private async System.Threading.Tasks.Task SetCanEnableAsync(int val) {
     try {
-      _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, "BRD_CAN_ENABLE", value.Value);
-      Status = "BRD_CAN_ENABLE = " + value.Value;
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.setParam((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, "BRD_CAN_ENABLE", val));
+      Status = "BRD_CAN_ENABLE = " + val;
     } catch {
       Status = "Set BRD_CAN_ENABLE failed.";
     }
@@ -65,32 +71,30 @@ public partial class ConfigHWCANViewModel : ViewModelBase {
   }
 
   [RelayCommand]
-  private void StartEnumeration() {
-    DoCommand(MAVLink.MAV_CMD.PREFLIGHT_UAVCAN, 1, 0, "Start Enumeration");
-  }
+  private System.Threading.Tasks.Task StartEnumeration() =>
+      DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_UAVCAN, 1, 0, "Start Enumeration");
 
   [RelayCommand]
-  private void StopEnumeration() {
-    DoCommand(MAVLink.MAV_CMD.PREFLIGHT_UAVCAN, 0, 0, "Stop Enumeration");
-  }
+  private System.Threading.Tasks.Task StopEnumeration() =>
+      DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_UAVCAN, 0, 0, "Stop Enumeration");
 
   [RelayCommand]
-  private void SaveConfig() {
-    DoCommand(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, "Save All Config");
-  }
+  private System.Threading.Tasks.Task SaveConfig() =>
+      DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, "Save All Config");
 
   [RelayCommand(CanExecute = nameof(FactoryResetArmed))]
-  private void FactoryReset() {
-    DoCommand(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 2, 0, "Reset config");
-  }
+  private System.Threading.Tasks.Task FactoryReset() =>
+      DoCommandAsync(MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 2, 0, "Reset config");
 
-  private void DoCommand(MAVLink.MAV_CMD cmd, float p1, float p2, string label) {
+  private async System.Threading.Tasks.Task DoCommandAsync(
+      MAVLink.MAV_CMD cmd, float p1, float p2, string label) {
     if (!IsConnected) {
       Status = "Not connected — open a link first.";
       return;
     }
     try {
-      _comPort.doCommand((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, cmd, p1, p2, 0, 0, 0, 0, 0, false);
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand((byte)_comPort.sysidcurrent, (byte)_comPort.compidcurrent, cmd, p1, p2, 0, 0, 0, 0, 0, false));
       Status = label + " sent.";
     } catch (Exception ex) {
       Status = label + " failed: " + ex.Message;

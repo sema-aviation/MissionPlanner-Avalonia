@@ -18,11 +18,11 @@ namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
-  private OpticalFlow _flow;
+  private OpticalFlow? _flow;
   private bool _focusmode;
 
   [ObservableProperty]
-  private WriteableBitmap _image;
+  private WriteableBitmap? _image;
 
   [ObservableProperty]
   private string _status = "Waiting for PX4Flow image stream…";
@@ -33,6 +33,10 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true || _comPort.logreadmode;
 
   public ConfigPX4FlowViewModel() {
+    if (!OperatingSystem.IsWindows()) {
+      Status = "PX4Flow live image preview requires GDI+ (Windows only).";
+      return;
+    }
     if (!IsConnected) {
       Status = "Not connected — connect to a PX4Flow sensor to view its image.";
       return;
@@ -42,20 +46,28 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
     _flow.newImage += OnNewImage;
   }
 
-  private void OnNewImage(object sender, OpticalFlow.ImageEventHandle e) {
-    var wb = Convert(e.Image);
-    if (wb == null) {
-      return;
-    }
+  private void OnNewImage(object? sender, OpticalFlow.ImageEventHandle e) {
+    try {
+      int width = e.Image.Width;
+      int height = e.Image.Height;
+      var wb = Convert(e.Image);
+      if (wb == null) {
+        return;
+      }
 
-    Dispatcher.UIThread.Post(() => {
-      Image = wb;
-      Status = $"Receiving image ({e.Image.Width}x{e.Image.Height}).";
-    });
+      Dispatcher.UIThread.Post(() => {
+        var prev = Image;
+        Image = wb;
+        prev?.Dispose();
+        Status = $"Receiving image ({width}x{height}).";
+      });
+    } catch (Exception ex) {
+      Dispatcher.UIThread.Post(() => Status = "PX4Flow image error: " + ex.Message);
+    }
   }
 
-  private static WriteableBitmap Convert(Image source) {
-    if (source is not SdBitmap bmp) {
+  private static WriteableBitmap? Convert(Image source) {
+    if (!OperatingSystem.IsWindows() || source is not SdBitmap bmp) {
       return null;
     }
 
@@ -103,9 +115,15 @@ public partial class ConfigPX4FlowViewModel : ViewModelBase, IDisposable {
   public void Dispose() {
     if (_flow != null) {
       _flow.newImage -= OnNewImage;
-      _flow.CalibrationMode(false);
-      _flow.Close();
+      try {
+        _flow.CalibrationMode(false);
+        _flow.Close();
+      } catch {
+      }
       _flow = null;
     }
+    var img = Image;
+    Image = null;
+    img?.Dispose();
   }
 }

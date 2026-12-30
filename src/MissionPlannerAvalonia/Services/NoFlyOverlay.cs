@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Xml;
 using System.Xml.Linq;
 using Mapsui;
 using Mapsui.Layers;
@@ -41,8 +42,15 @@ public static class NoFlyOverlay {
     return layer;
   }
 
+  private const int _maxKmlBytes = 25 * 1024 * 1024;
+
   public static List<IReadOnlyList<(double Lat, double Lng)>> LoadPolygons(string path) {
-    var doc = XDocument.Parse(ReadKmlText(path));
+    var settings = new XmlReaderSettings {
+      DtdProcessing = DtdProcessing.Prohibit,
+      XmlResolver = null,
+    };
+    using var reader = XmlReader.Create(new StringReader(ReadKmlText(path)), settings);
+    var doc = XDocument.Load(reader);
     var rings = new List<IReadOnlyList<(double Lat, double Lng)>>();
     foreach (var poly in Descendants(doc.Root, "Polygon")) {
 
@@ -91,8 +99,21 @@ public static class NoFlyOverlay {
       var entry = zip.Entries.FirstOrDefault(
                       e => e.FullName.EndsWith(".kml", StringComparison.OrdinalIgnoreCase))
                   ?? throw new InvalidDataException("No .kml entry inside the .kmz.");
-      using var sr = new StreamReader(entry.Open());
-      return sr.ReadToEnd();
+      using var stream = entry.Open();
+      using var ms = new MemoryStream();
+      var buf = new byte[81920];
+      int n;
+      while ((n = stream.Read(buf, 0, buf.Length)) > 0) {
+        if (ms.Length + n > _maxKmlBytes) {
+          throw new InvalidDataException("KMZ entry exceeds 25 MB safety limit.");
+        }
+        ms.Write(buf, 0, n);
+      }
+      return System.Text.Encoding.UTF8.GetString(ms.ToArray());
+    }
+    var fi = new FileInfo(path);
+    if (fi.Length > _maxKmlBytes) {
+      throw new InvalidDataException("KML file exceeds 25 MB safety limit.");
     }
     return File.ReadAllText(path);
   }

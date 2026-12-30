@@ -7,7 +7,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public abstract partial class BatteryMonitorPageBase : ViewModelBase, IDisposable {
+public abstract partial class BatteryMonitorPageBase : ViewModelBase, IBackstageLifecycle, IDisposable {
   private const string _alertEnabledKey = "speechbatteryenabled";
   private const string _speechEnabledKey = "speechenable";
 
@@ -59,9 +59,15 @@ public abstract partial class BatteryMonitorPageBase : ViewModelBase, IDisposabl
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
     _timer.Tick += (_, _) => UpdateLive();
-    _timer.Start();
     UpdateLive();
   }
+
+  public void OnActivated() {
+    UpdateLive();
+    _timer.Start();
+  }
+
+  public void OnDeactivated() => _timer.Stop();
 
   private static string ResolveAmpPerVoltName(string prefix) {
     var param = AppState.comPort.MAV.param;
@@ -86,26 +92,42 @@ public abstract partial class BatteryMonitorPageBase : ViewModelBase, IDisposabl
 
   [RelayCommand]
   private void ApplyVoltageCalibration() {
+    if (!double.IsFinite(MeasuredVoltage) || MeasuredVoltage <= 0) {
+      CalibrationStatus = "Enter a positive measured voltage first.";
+      return;
+    }
     var voltage = LiveVoltageValue();
-    if (voltage == 0) {
+    if (!double.IsFinite(voltage) || voltage <= 0) {
       CalibrationStatus = "No live voltage — cannot calibrate.";
       return;
     }
 
     var newMult = MeasuredVoltage * VoltMult.Value / voltage;
+    if (!double.IsFinite(newMult) || newMult <= 0) {
+      CalibrationStatus = "Computed voltage multiplier is invalid.";
+      return;
+    }
     VoltMult.Value = newMult;
     CalibrationStatus = $"{VoltMult.Name} = {newMult:0.000000}";
   }
 
   [RelayCommand]
   private void ApplyCurrentCalibration() {
+    if (!double.IsFinite(MeasuredCurrent) || MeasuredCurrent <= 0) {
+      CalibrationStatus = "Enter a positive measured current first.";
+      return;
+    }
     var current = LiveCurrentValue();
-    if (current == 0) {
+    if (!double.IsFinite(current) || current <= 0) {
       CalibrationStatus = "No live current — cannot calibrate.";
       return;
     }
 
     var newPerVolt = MeasuredCurrent * AmpPerVolt.Value / current;
+    if (!double.IsFinite(newPerVolt) || newPerVolt <= 0) {
+      CalibrationStatus = "Computed amps/volt is invalid.";
+      return;
+    }
     AmpPerVolt.Value = newPerVolt;
     CalibrationStatus = $"{AmpPerVolt.Name} = {newPerVolt:0.000000}";
   }

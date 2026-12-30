@@ -124,48 +124,48 @@ public partial class ConfigBatteryMonitoringViewModel : BatteryMonitorPageBase {
   private void ApplyHwVersion(int selection) {
     switch (selection) {
       case 0:
-        VoltPin.Value = 0;
-        CurrPin.Value = 1;
+        VoltPin.SetOptionByValue(0);
+        CurrPin.SetOptionByValue(1);
         break;
       case 1:
-        VoltPin.Value = 1;
-        CurrPin.Value = 2;
+        VoltPin.SetOptionByValue(1);
+        CurrPin.SetOptionByValue(2);
         break;
       case 2:
-        VoltPin.Value = 13;
-        CurrPin.Value = 12;
+        VoltPin.SetOptionByValue(13);
+        CurrPin.SetOptionByValue(12);
         break;
       case 3:
-        VoltPin.Value = 100;
-        CurrPin.Value = 101;
+        VoltPin.SetOptionByValue(100);
+        CurrPin.SetOptionByValue(101);
         break;
       case 4:
-        VoltPin.Value = 2;
-        CurrPin.Value = 3;
+        VoltPin.SetOptionByValue(2);
+        CurrPin.SetOptionByValue(3);
         break;
       case 5:
-        VoltPin.Value = 10;
-        CurrPin.Value = 11;
+        VoltPin.SetOptionByValue(10);
+        CurrPin.SetOptionByValue(11);
         break;
       case 6:
-        VoltPin.Value = 10;
-        CurrPin.Value = -1;
+        VoltPin.SetOptionByValue(10);
+        CurrPin.SetOptionByValue(-1);
         break;
       case 7:
-        VoltPin.Value = 6;
-        CurrPin.Value = 7;
+        VoltPin.SetOptionByValue(6);
+        CurrPin.SetOptionByValue(7);
         break;
       case 8:
-        VoltPin.Value = 14;
-        CurrPin.Value = 15;
+        VoltPin.SetOptionByValue(14);
+        CurrPin.SetOptionByValue(15);
         break;
       case 9:
-        VoltPin.Value = 16;
-        CurrPin.Value = 17;
+        VoltPin.SetOptionByValue(16);
+        CurrPin.SetOptionByValue(17);
         break;
       case 10:
-        VoltPin.Value = 8;
-        CurrPin.Value = 4;
+        VoltPin.SetOptionByValue(8);
+        CurrPin.SetOptionByValue(4);
         break;
     }
   }

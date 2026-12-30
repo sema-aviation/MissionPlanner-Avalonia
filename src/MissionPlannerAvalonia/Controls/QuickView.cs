@@ -36,25 +36,27 @@ public class QuickView : Control {
 
   public override void Render(DrawingContext ctx) {
     double w = Bounds.Width, h = Bounds.Height;
-    if (w <= 0 || h <= 0) {
+    if (!double.IsFinite(w) || !double.IsFinite(h) || w <= 0 || h <= 0) {
       return;
     }
 
     double descSize = Math.Max(9, h * 0.16);
-    var descFt = new FormattedText(Desc, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+    var descFt = new FormattedText(Desc ?? "", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
         Typeface.Default, descSize, Brushes.White);
     ctx.DrawText(descFt, new Point(w / 2 - descFt.Width / 2, 4));
     double y = descFt.Height + 6;
 
-    string numb = Number.ToString(NumberFormat, CultureInfo.InvariantCulture);
+    double val = double.IsFinite(Number) ? Number : 0;
+    string numb = val.ToString(string.IsNullOrEmpty(NumberFormat) ? "0.00" : NumberFormat,
+        CultureInfo.InvariantCulture);
     double numSize = Math.Max(10, (h - y) * 0.9);
-    var probe = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-        Typeface.Default, numSize, NumberColor);
-    if (probe.Width > w) {
-      numSize *= w / probe.Width;
-    }
     var numFt = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-        Typeface.Default, Math.Max(8, numSize), NumberColor);
+        Typeface.Default, numSize, NumberColor ?? Brushes.White);
+    if (numFt.Width > w && numFt.Width > 0) {
+      numSize = Math.Max(8, numSize * (w / numFt.Width));
+      numFt = new FormattedText(numb, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+          Typeface.Default, numSize, NumberColor ?? Brushes.White);
+    }
     ctx.DrawText(numFt,
         new Point(w / 2 - numFt.Width / 2, y + (h - y) / 2 - numFt.Height / 2));
   }

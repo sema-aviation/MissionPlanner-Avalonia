@@ -40,7 +40,7 @@ public partial class FlightModeRow : ObservableObject {
   }
 }
 
-public partial class ConfigFlightModesViewModel : ViewModelBase, IDisposable {
+public partial class ConfigFlightModesViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private static readonly string[] _bands = {
     "PWM 0 - 1230", "1231 - 1360", "1361 - 1490", "1491 - 1620", "1621 - 1749", "1750 +",
   };
@@ -87,8 +87,14 @@ public partial class ConfigFlightModesViewModel : ViewModelBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Tick();
+  }
+
+  public void OnActivated() {
+    Tick();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   private void LoadOptions(Firmwares fw) {
     List<KeyValuePair<int, string>>? modes = null;

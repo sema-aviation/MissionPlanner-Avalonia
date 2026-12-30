@@ -14,7 +14,60 @@ namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class MavFTPUIViewModel : ViewModelBase {
   private readonly MAVLinkInterface _mav = AppState.comPort;
-  private readonly MAVFtp _mavftp;
+  private const long _maxDownloadBytes = 64L * 1024 * 1024;
+  private MAVFtp? _mavftp;
+  private byte _ftpSysid;
+  private byte _ftpCompid;
+  private readonly object _ftpLock = new();
+
+  private MAVFtp EnsureFtp() {
+    lock (_ftpLock) {
+      byte sys = (byte)_mav.sysidcurrent;
+      byte comp = (byte)_mav.compidcurrent;
+      if (_mavftp != null && _ftpSysid == sys && _ftpCompid == comp) {
+        return _mavftp;
+      }
+      _ftpSysid = sys;
+      _ftpCompid = comp;
+      _mavftp = new MAVFtp(_mav, sys, comp);
+      var next = DateTime.UtcNow;
+      _mavftp.Progress += (message, percent) => {
+        if (next > DateTime.UtcNow) {
+          return;
+        }
+        next = DateTime.UtcNow.AddMilliseconds(100);
+        Dispatcher.UIThread.Post(() => {
+          if (percent >= 0) {
+            Progress = percent;
+          }
+          Status = message;
+        });
+      };
+      return _mavftp;
+    }
+  }
+
+  public static string ResolveSafeDownloadPath(string destFolder, string remoteEntryName) {
+    if (string.IsNullOrWhiteSpace(destFolder)) {
+      throw new ArgumentException("Destination folder is required.", nameof(destFolder));
+    }
+    if (string.IsNullOrWhiteSpace(remoteEntryName)
+        || remoteEntryName is "." or ".."
+        || remoteEntryName.IndexOfAny(new[] { '/', '\\', '\0' }) >= 0
+        || Path.IsPathRooted(remoteEntryName)) {
+      throw new InvalidDataException($"Unsafe remote filename: '{remoteEntryName}'");
+    }
+
+    string fullDest = Path.GetFullPath(destFolder);
+    string candidate = Path.GetFullPath(Path.Combine(fullDest, remoteEntryName));
+    string prefix = fullDest.EndsWith(Path.DirectorySeparatorChar)
+        ? fullDest
+        : fullDest + Path.DirectorySeparatorChar;
+    if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+      throw new InvalidDataException($"Remote filename escapes destination folder: '{remoteEntryName}'");
+    }
+    return candidate;
+  }
 
   public ObservableCollection<FtpDirNode> Roots { get; } = new();
 
@@ -39,27 +92,13 @@ public partial class MavFTPUIViewModel : ViewModelBase {
   private bool _isBusy;
 
   public MavFTPUIViewModel() {
-    _mavftp = new MAVFtp(_mav, (byte)_mav.sysidcurrent, (byte)_mav.compidcurrent);
-    var next = DateTime.UtcNow;
-    _mavftp.Progress += (message, percent) => {
-      if (next > DateTime.UtcNow) {
-        return;
-      }
-
-      next = DateTime.UtcNow.AddMilliseconds(100);
-      Dispatcher.UIThread.Post(() => {
-        if (percent >= 0) {
-          Progress = percent;
-        }
-
-        Status = message;
-      });
-    };
   }
 
   internal List<MAVFtp.FtpFileInfo> ListDir(string path) {
-    lock (_mavftp) {
-      return _mavftp.kCmdListDirectory(path, new CancellationTokenSource());
+    var ftp = EnsureFtp();
+    lock (_ftpLock) {
+      using var cts = new CancellationTokenSource();
+      return ftp.kCmdListDirectory(path, cts);
     }
   }
 
@@ -135,17 +174,26 @@ public partial class MavFTPUIViewModel : ViewModelBase {
 
     IsBusy = true;
     Status = "Download " + entry.Name;
-    var cancel = new CancellationTokenSource();
+    using var cancel = new CancellationTokenSource();
     try {
+      string targetBase = ResolveSafeDownloadPath(destFolder, entry.Name);
+      var ftp = EnsureFtp();
       await Task.Run(() => {
-        var ms = _mavftp.GetFile(entry.FullName, cancel, false);
-        var file = Path.Combine(destFolder, entry.Name);
-        int a = 0;
-        while (File.Exists(file)) {
-          file = Path.Combine(destFolder, entry.Name) + a++;
+        MemoryStream ms;
+        lock (_ftpLock) {
+          ms = ftp.GetFile(entry.FullName, cancel, false);
         }
-
-        File.WriteAllBytes(file, ms.ToArray());
+        using (ms) {
+          if (ms.Length > _maxDownloadBytes) {
+            throw new InvalidDataException($"Remote file exceeds {_maxDownloadBytes / (1024 * 1024)} MB safety limit.");
+          }
+          var file = targetBase;
+          int a = 0;
+          while (File.Exists(file)) {
+            file = targetBase + a++;
+          }
+          File.WriteAllBytes(file, ms.ToArray());
+        }
       });
       Status = "Downloaded " + entry.Name;
     } catch (Exception ex) {
@@ -165,15 +213,18 @@ public partial class MavFTPUIViewModel : ViewModelBase {
     IsBusy = true;
     var remote = Combine(dir.FullPath, Path.GetFileName(localFile));
     Status = "Upload " + Path.GetFileName(localFile);
-    var cancel = new CancellationTokenSource();
+    using var cancel = new CancellationTokenSource();
     try {
       bool crcOk = true;
+      var ftp = EnsureFtp();
       await Task.Run(() => {
-        _mavftp.UploadFile(remote, localFile, cancel);
-        uint crc = 0;
-        _mavftp.kCmdCalcFileCRC32(remote, ref crc, cancel);
-        var local = MAVFtp.crc_crc32(0, File.ReadAllBytes(localFile));
-        crcOk = local == crc;
+        lock (_ftpLock) {
+          ftp.UploadFile(remote, localFile, cancel);
+          uint crc = 0;
+          ftp.kCmdCalcFileCRC32(remote, ref crc, cancel);
+          var local = MAVFtp.crc_crc32(0, File.ReadAllBytes(localFile));
+          crcOk = local == crc;
+        }
       });
       Status = crcOk ? "Uploaded " + Path.GetFileName(localFile) : "Uploaded with CRC mismatch.";
     } catch (Exception ex) {
@@ -195,10 +246,15 @@ public partial class MavFTPUIViewModel : ViewModelBase {
 
     IsBusy = true;
     var path = Combine(dir.FullPath, NewFolderName.Trim());
-    var cancel = new CancellationTokenSource();
+    using var cancel = new CancellationTokenSource();
     bool ok = false;
     try {
-      await Task.Run(() => ok = _mavftp.kCmdCreateDirectory(path, cancel));
+      var ftp = EnsureFtp();
+      await Task.Run(() => {
+        lock (_ftpLock) {
+          ok = ftp.kCmdCreateDirectory(path, cancel);
+        }
+      });
     } catch (Exception ex) {
       Status = "Mkdir failed: " + ex.Message;
       IsBusy = false;
@@ -220,15 +276,25 @@ public partial class MavFTPUIViewModel : ViewModelBase {
       return;
     }
 
+    bool confirmed = await Services.Dialogs.Confirm(
+        "Delete remote item?",
+        $"Permanently delete '{entry.FullName}' on the vehicle?");
+    if (!confirmed) {
+      return;
+    }
+
     IsBusy = true;
     Status = "Delete " + entry.Name;
-    var cancel = new CancellationTokenSource();
+    using var cancel = new CancellationTokenSource();
     bool ok = false;
     try {
+      var ftp = EnsureFtp();
       await Task.Run(() => {
-        ok = entry.IsDirectory
-            ? _mavftp.kCmdRemoveDirectory(entry.FullName, cancel)
-            : _mavftp.kCmdRemoveFile(entry.FullName, cancel);
+        lock (_ftpLock) {
+          ok = entry.IsDirectory
+              ? ftp.kCmdRemoveDirectory(entry.FullName, cancel)
+              : ftp.kCmdRemoveFile(entry.FullName, cancel);
+        }
       });
     } catch (Exception ex) {
       Status = "Delete failed: " + ex.Message;

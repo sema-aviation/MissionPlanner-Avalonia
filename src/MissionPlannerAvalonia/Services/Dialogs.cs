@@ -1,3 +1,4 @@
+using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -37,7 +38,7 @@ public static class Dialogs {
     var w = Frame(title, panel);
     foreach (var label in labels) {
       var b = new Button { Content = label, MinWidth = 80 };
-      b.Click += (_, _) => w.Close(label);
+      b.Click += (_, _) => CloseWithResult(w, label);
       row.Children.Add(b);
     }
     panel.Children.Add(row);
@@ -61,19 +62,47 @@ public static class Dialogs {
     return ok;
   }
 
+  public static bool IsSafeHttpUrl(string? url) =>
+      Uri.TryCreate(url, UriKind.Absolute, out var uri)
+      && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
   public static void OpenUrl(string url) {
+    if (!IsSafeHttpUrl(url)) {
+      return;
+    }
     try {
-      Process.Start(url);
-    } catch {
       if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-        Process.Start(new ProcessStartInfo(url.Replace("&", "^&")) { UseShellExecute = true });
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
       } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
-        Process.Start("xdg-open", url);
+        var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+        psi.ArgumentList.Add(url);
+        Process.Start(psi);
       } else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
-        Process.Start("open", url);
-      } else {
-        throw;
+        var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+        psi.ArgumentList.Add(url);
+        Process.Start(psi);
       }
+    } catch {
+    }
+  }
+
+  public static void OpenLocalFile(string path) {
+    if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) {
+      return;
+    }
+    try {
+      if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
+        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+      } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
+        var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+        psi.ArgumentList.Add(path);
+        Process.Start(psi);
+      } else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
+        var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+        psi.ArgumentList.Add(path);
+        Process.Start(psi);
+      }
+    } catch {
     }
   }
 
@@ -102,8 +131,8 @@ public static class Dialogs {
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     panel.Children.Add(Buttons(ok, cancel));
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(box.Text);
-    cancel.Click += (_, _) => w.Close((string?)null);
+    ok.Click += (_, _) => CloseWithResult(w, box.Text);
+    cancel.Click += (_, _) => CloseWithResult<string?>(w, null);
     return ShowOwned<string?>(w);
   }
 
@@ -123,8 +152,8 @@ public static class Dialogs {
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     panel.Children.Add(Buttons(ok, cancel));
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(true);
-    cancel.Click += (_, _) => w.Close(false);
+    ok.Click += (_, _) => CloseWithResult(w, true);
+    cancel.Click += (_, _) => CloseWithResult(w, false);
     if (!await ShowOwned<bool>(w)) {
       return null;
     }
@@ -147,7 +176,7 @@ public static class Dialogs {
     var w = Frame(title, panel);
     foreach (var (label, result) in btns) {
       var b = new Button { Content = label, MinWidth = 80, IsDefault = result };
-      b.Click += (_, _) => w.Close(result);
+      b.Click += (_, _) => CloseWithResult(w, result);
       row.Children.Add(b);
     }
     panel.Children.Add(row);
@@ -162,8 +191,8 @@ public static class Dialogs {
     var ok = new Button { Content = "OK", MinWidth = 80, IsDefault = true };
     var cancel = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true };
     var w = Frame(title, panel);
-    ok.Click += (_, _) => w.Close(true);
-    cancel.Click += (_, _) => w.Close(false);
+    ok.Click += (_, _) => CloseWithResult(w, true);
+    cancel.Click += (_, _) => CloseWithResult(w, false);
     panel.Children.Add(Buttons(ok, cancel));
     var ok2 = await ShowOwned<bool>(w);
     return (ok2, chk.IsChecked == true);
@@ -182,8 +211,20 @@ public static class Dialogs {
     return row;
   }
 
+  private static void CloseWithResult<T>(Window w, T result) {
+    w.Tag = result;
+    w.Close(result);
+  }
+
   private static Task<T> ShowOwned<T>(Window w) {
     var owner = Owner;
-    return owner != null ? w.ShowDialog<T>(owner) : w.ShowDialog<T>(w);
+    if (owner != null) {
+      return w.ShowDialog<T>(owner);
+    }
+    var tcs = new TaskCompletionSource<T>();
+    w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+    w.Closed += (_, _) => tcs.TrySetResult(w.Tag is T v ? v : default!);
+    w.Show();
+    return tcs.Task;
   }
 }

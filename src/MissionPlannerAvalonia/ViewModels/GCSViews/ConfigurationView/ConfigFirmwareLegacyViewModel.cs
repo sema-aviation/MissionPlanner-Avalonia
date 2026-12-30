@@ -138,9 +138,12 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
   private bool CanUpload() => !Busy && SelectedFirmware != null;
 
   private async Task<string> DownloadFirmware(Uri url) {
+    if (!string.Equals(url.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+      throw new InvalidOperationException("Refusing to download firmware over non-HTTPS URL.");
+    }
     SetStatus("Downloading firmware…");
     var dest = Path.Combine(Path.GetTempPath(), "ap_legacy_" + Guid.NewGuid().ToString("N") + ".apj");
-    using var client = new HttpClient();
+    using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
     var bytes = await client.GetByteArrayAsync(url);
     await File.WriteAllBytesAsync(dest, bytes);
     return dest;
@@ -164,7 +167,7 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
     SetStatus("Scanning comports for bootloader…");
 
     while (DateTime.Now < deadline) {
-      var ports = SerialPort.GetPortNames();
+      var ports = Services.SerialPortDiscovery.GetPorts();
       Uploader? found = null;
 
       foreach (var port in ports) {
@@ -216,6 +219,10 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
           found.__reboot();
         } catch {
         }
+        try {
+          found.close();
+        } catch {
+        }
         return;
       } catch (IOException) {
         SetStatus("Lost communication with the board.");
@@ -249,7 +256,7 @@ public partial class ConfigFirmwareLegacyViewModel : ViewModelBase {
   }
 
   private void AttemptRebootToBootloader() {
-    var ports = SerialPort.GetPortNames();
+    var ports = Services.SerialPortDiscovery.GetPorts();
     var tasks = new List<Task<bool>>();
 
     foreach (var port in ports) {

@@ -9,6 +9,18 @@ updates:
     open-pull-requests-limit: 10
     commit-message:
       prefix: build
+    groups:
+      avalonia:
+        patterns:
+          - "Avalonia"
+          - "Avalonia.*"
+      mapsui:
+        patterns:
+          - "Mapsui.*"
+    ignore:
+      # Mapsui 5.1 targets Avalonia 11.x; Avalonia 12 throws TypeLoadException at runtime.
+      - dependency-name: "Avalonia*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"

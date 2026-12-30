@@ -198,16 +198,17 @@ public static class Updater {
     int pid = Environment.ProcessId;
     string extract = Path.Combine(staging, "extract");
     string newApp = Path.Combine(extract, Path.GetFileName(app));
-    string sh = Path.Combine(Path.GetTempPath(), $"mp-update-{pid}.sh");
+    string sh = Path.Combine(staging, $"mp-update-{pid}.sh");
 
-    // Wait for us to exit, unpack with ditto (preserves +x/symlinks/xattrs/signature), swap the
-    // whole bundle, relaunch. Rollback from <app>.old if the copy fails; the staging tree is wiped.
+    // Wait for us to exit, unpack with ditto (preserves +x/symlinks/xattrs/signature), verify
+    // bundle code signature before stripping quarantine, swap the whole bundle, and relaunch.
     string script = string.Join('\n', new[] {
       "#!/bin/sh",
       $"while kill -0 {pid} 2>/dev/null; do sleep 0.5; done",
       $"rm -rf {Q(extract)}",
       $"ditto -x -k {Q(zip)} {Q(extract)} || {{ open {Q(app)}; exit 1; }}",
       $"[ -d {Q(newApp)} ] || {{ open {Q(app)}; exit 1; }}",
+      $"codesign --verify --deep --strict {Q(newApp)} || {{ rm -rf {Q(staging)}; open {Q(app)}; exit 1; }}",
       $"rm -rf {Q(app + ".old")}",
       $"mv {Q(app)} {Q(app + ".old")} || {{ open {Q(app)}; exit 1; }}",
       $"if ditto {Q(newApp)} {Q(app)}; then",
@@ -221,26 +222,41 @@ public static class Updater {
       "",
     });
     File.WriteAllText(sh, script);
-    Process.Start(new ProcessStartInfo("/bin/sh", $"\"{sh}\"") { UseShellExecute = false });
+    if (!OperatingSystem.IsWindows()) {
+      try {
+        File.SetUnixFileMode(sh, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+      } catch {
+      }
+    }
+    var psi = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+    psi.ArgumentList.Add(sh);
+    Process.Start(psi);
   }
 
   private static string Q(string s) => "'" + s.Replace("'", "'\\''") + "'";
 
   private static void RunWindowsHelper(string installDir, string staging, string exe) {
     int pid = Environment.ProcessId;
-    string bat = Path.Combine(Path.GetTempPath(), $"mp-update-{pid}.cmd");
+    string bat = Path.Combine(staging, $"mp-update-{pid}.cmd");
     string script =
         "@echo off\r\n" +
+        "setlocal\r\n" +
         ":wait\r\n" +
-        $"tasklist /fi \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n" +
-        $"xcopy /e /y /i \"{staging}\\*\" \"{installDir}\\\" >nul\r\n" +
-        $"start \"\" \"{exe}\"\r\n" +
+        $"tasklist /fi \"PID eq {pid}\" /fo csv /nh | findstr /r \"^\\\"[^\\\"]*\\\",\\\"{pid}\\\"\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\n" +
+        "xcopy /e /y /i \"%MP_STAGE%\\*\" \"%MP_INSTALL%\\\" >nul\r\n" +
+        "start \"\" \"%MP_EXE%\"\r\n" +
         "del \"%~f0\"\r\n";
     File.WriteAllText(bat, script);
-    Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"{bat}\"") {
+    var psi = new ProcessStartInfo("cmd.exe") {
       UseShellExecute = false,
       CreateNoWindow = true,
-    });
+    };
+    psi.ArgumentList.Add("/c");
+    psi.ArgumentList.Add(bat);
+    psi.Environment["MP_STAGE"] = staging;
+    psi.Environment["MP_INSTALL"] = installDir;
+    psi.Environment["MP_EXE"] = exe;
+    Process.Start(psi);
   }
 
   private static void Shutdown() {
@@ -286,7 +302,33 @@ public sealed class UpdateEngine {
   public sealed record ManifestBundle(string Url, string Sha256, long Size);
 
   public sealed record Manifest(
-      string Version, string? Notes, IReadOnlyList<ManifestFile> Files, ManifestBundle? Bundle = null);
+      string Version, string? Notes, IReadOnlyList<ManifestFile> Files,
+      ManifestBundle? Bundle = null, string? Rid = null);
+
+  public static string ResolveSafeChildPath(string rootDir, string relativePath) {
+    if (string.IsNullOrWhiteSpace(relativePath)
+        || relativePath.Contains('\0')
+        || Path.IsPathRooted(relativePath)) {
+      throw new SecurityException($"Invalid manifest path: '{relativePath}'");
+    }
+
+    string normalized = relativePath.Replace('\\', '/');
+    foreach (var seg in normalized.Split('/')) {
+      if (seg is ".." or "") {
+        throw new SecurityException($"Unsafe manifest path segment in '{relativePath}'");
+      }
+    }
+
+    string fullRoot = Path.GetFullPath(rootDir);
+    string candidate = Path.GetFullPath(Path.Combine(fullRoot, normalized));
+    string prefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+        ? fullRoot
+        : fullRoot + Path.DirectorySeparatorChar;
+    if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+      throw new SecurityException($"Manifest path escapes target directory: '{relativePath}'");
+    }
+    return candidate;
+  }
 
   public async Task<Manifest?> FetchManifestAsync(CancellationToken ct = default) {
     byte[] json, sig;
@@ -298,15 +340,26 @@ public sealed class UpdateEngine {
       return null;
     } catch (TaskCanceledException) {
       return null;
+    } catch (FormatException) {
+      throw new SecurityException("Update manifest signature is malformed.");
     }
 
     if (!VerifySignature(json, sig)) {
       throw new SecurityException("Update manifest signature is invalid.");
     }
-    return JsonSerializer.Deserialize<Manifest>(json, _jsonOpts);
+    var manifest = JsonSerializer.Deserialize<Manifest>(json, _jsonOpts);
+    if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Rid)
+        && !string.Equals(manifest.Rid, _rid, StringComparison.OrdinalIgnoreCase)) {
+      throw new SecurityException(
+          $"Update manifest platform mismatch: expected '{_rid}', got '{manifest.Rid}'.");
+    }
+    return manifest;
   }
 
   public bool VerifySignature(byte[] data, byte[] signature) {
+    if (signature == null || signature.Length != 64) {
+      return false;
+    }
     var verifier = new Ed25519Signer();
     verifier.Init(forSigning: false, new Ed25519PublicKeyParameters(_publicKey, 0));
     verifier.BlockUpdate(data, 0, data.Length);
@@ -316,7 +369,7 @@ public sealed class UpdateEngine {
   public List<ManifestFile> Diff(Manifest m) {
     var changed = new List<ManifestFile>();
     foreach (var f in m.Files) {
-      string local = Path.Combine(InstallDir, f.Path);
+      string local = ResolveSafeChildPath(InstallDir, f.Path);
       if (!File.Exists(local) ||
           !string.Equals(Sha256File(local), f.Sha256, StringComparison.OrdinalIgnoreCase)) {
         changed.Add(f);
@@ -333,8 +386,8 @@ public sealed class UpdateEngine {
     await Parallel.ForEachAsync(changed,
         new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
         async (f, c) => {
+          string dest = ResolveSafeChildPath(stagingDir, f.Path);
           string url = $"{_baseUrl}/{_rid}/{f.Path.Replace('\\', '/')}";
-          string dest = Path.Combine(stagingDir, f.Path);
           Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
 
           using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, c)
@@ -355,8 +408,12 @@ public sealed class UpdateEngine {
         }).ConfigureAwait(false);
 
     foreach (var f in changed) {
-      string dest = Path.Combine(stagingDir, f.Path);
+      string dest = ResolveSafeChildPath(stagingDir, f.Path);
       if (!string.Equals(Sha256File(dest), f.Sha256, StringComparison.OrdinalIgnoreCase)) {
+        try {
+          File.Delete(dest);
+        } catch {
+        }
         throw new InvalidDataException($"Downloaded file hash mismatch: {f.Path}");
       }
     }
@@ -364,8 +421,12 @@ public sealed class UpdateEngine {
 
   public async Task DownloadBundleAsync(ManifestBundle bundle, string destZip,
       IProgress<double>? progress = null, CancellationToken ct = default) {
+    if (!Uri.TryCreate(bundle.Url, UriKind.Absolute, out var uri)
+        || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) {
+      throw new SecurityException("Update bundle URL must use HTTPS.");
+    }
     Directory.CreateDirectory(Path.GetDirectoryName(destZip)!);
-    using (var resp = await _http.GetAsync(bundle.Url, HttpCompletionOption.ResponseHeadersRead, ct)
+    using (var resp = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct)
         .ConfigureAwait(false)) {
       resp.EnsureSuccessStatusCode();
       long total = resp.Content.Headers.ContentLength ?? bundle.Size;
@@ -383,6 +444,10 @@ public sealed class UpdateEngine {
       }
     }
     if (!string.Equals(Sha256File(destZip), bundle.Sha256, StringComparison.OrdinalIgnoreCase)) {
+      try {
+        File.Delete(destZip);
+      } catch {
+      }
       throw new InvalidDataException("Downloaded update package hash mismatch.");
     }
   }
@@ -391,9 +456,16 @@ public sealed class UpdateEngine {
     var moved = new List<(string live, string old)>();
     try {
       foreach (var f in changed) {
-        string live = Path.Combine(InstallDir, f.Path);
-        string staged = Path.Combine(stagingDir, f.Path);
+        string live = ResolveSafeChildPath(InstallDir, f.Path);
+        string staged = ResolveSafeChildPath(stagingDir, f.Path);
         Directory.CreateDirectory(Path.GetDirectoryName(live)!);
+        UnixFileMode? preservedMode = null;
+        if (!OperatingSystem.IsWindows() && File.Exists(live)) {
+          try {
+            preservedMode = File.GetUnixFileMode(live);
+          } catch {
+          }
+        }
         string old = live + ".old";
         if (File.Exists(old)) {
           File.Delete(old);
@@ -402,7 +474,13 @@ public sealed class UpdateEngine {
           File.Move(live, old);
           moved.Add((live, old));
         }
-        File.Move(staged, live);
+        MoveOrCopy(staged, live);
+        if (!OperatingSystem.IsWindows() && preservedMode.HasValue) {
+          try {
+            File.SetUnixFileMode(live, preservedMode.Value);
+          } catch {
+          }
+        }
       }
     } catch {
       foreach (var (live, old) in moved) {
@@ -419,6 +497,15 @@ public sealed class UpdateEngine {
       try {
         File.Delete(old);
       } catch { }
+    }
+  }
+
+  private static void MoveOrCopy(string src, string dst) {
+    try {
+      File.Move(src, dst);
+    } catch (IOException) {
+      File.Copy(src, dst, overwrite: true);
+      File.Delete(src);
     }
   }
 
@@ -448,7 +535,7 @@ public sealed class UpdateEngine {
     string os = OperatingSystem.IsWindows() ? "win"
         : OperatingSystem.IsMacOS() ? "osx"
         : "linux";
-    string arch = RuntimeInformation.OSArchitecture switch {
+    string arch = RuntimeInformation.ProcessArchitecture switch {
       Architecture.Arm64 => "arm64",
       Architecture.Arm => "arm",
       Architecture.X86 => "x86",

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -59,7 +60,7 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
   private void RefreshPorts() {
     var sel = SelectedPort;
     Ports.Clear();
-    foreach (var p in SerialPort.GetPortNames().Distinct()) {
+    foreach (var p in Services.SerialPortDiscovery.GetPorts()) {
       Ports.Add(p);
     }
 
@@ -69,7 +70,7 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void ToggleConnect() {
+  private async Task ToggleConnect() {
     if (_run || _listener != null) {
       Stop();
       return;
@@ -80,8 +81,10 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    string port = SelectedPort;
+    int baud = SelectedBaud;
     try {
-      switch (SelectedPort) {
+      switch (port) {
         case "TCP Host - 14551": {
             var tcp = new TcpSerial();
             _stream = tcp;
@@ -92,18 +95,19 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
           }
 
         case "UDP Host - 14551": {
-            var udp = new UdpSerial { Port = "14551" };
-            udp.client = new UdpClient(14551);
+            var udp = new UdpSerialConnect();
+            await Task.Run(() => udp.Open("127.0.0.1", "14551"));
             _stream = udp;
-            _stream.Open();
             break;
           }
 
-        default:
-          _stream = new SerialPort { PortName = SelectedPort, BaudRate = SelectedBaud };
-          _stream.BaudRate = SelectedBaud;
-          _stream.Open();
-          break;
+        default: {
+            var sp = new SerialPort { PortName = port, BaudRate = baud };
+            sp.BaudRate = baud;
+            await Task.Run(() => sp.Open());
+            _stream = sp;
+            break;
+          }
       }
     } catch (Exception ex) {
       Stop();
@@ -115,7 +119,7 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
     _thread = new Thread(MainLoop) { IsBackground = true, Name = "Nmea output" };
     _thread.Start();
     ConnectButtonText = "Stop";
-    Status = $"Emitting NMEA on {SelectedPort}.";
+    Status = $"Emitting NMEA on {port}.";
     OnPropertyChanged(nameof(IsRunning));
   }
 
@@ -166,11 +170,14 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
             "$GP{0},{1:0.0},{2},{3},{4},{5}", "HDG", cs.yaw, 0, "E", 0, "E");
         Send(line);
 
+        double groundSpeedMs = CurrentState.multiplierspeed > 0
+            ? cs.groundspeed / CurrentState.multiplierspeed
+            : cs.groundspeed;
         line = string.Format(CultureInfo.InvariantCulture,
             "$GP{0},{1},{2},{3},{4}", "VTG",
             cs.groundcourse.ToString("000"), cs.yaw.ToString("000"),
-            (cs.groundspeed * 1.943844).ToString("00.0", CultureInfo.InvariantCulture),
-            (cs.groundspeed * 3.6).ToString("00.0", CultureInfo.InvariantCulture));
+            (groundSpeedMs * 1.943844).ToString("00.0", CultureInfo.InvariantCulture),
+            (groundSpeedMs * 3.6).ToString("00.0", CultureInfo.InvariantCulture));
         Send(line);
 
         line = string.Format(CultureInfo.InvariantCulture,
@@ -179,8 +186,8 @@ public partial class SerialOutputNMEAViewModel : ViewModelBase, IDisposable {
             cs.lat < 0 ? "S" : "N",
             Math.Abs(lng * 100).ToString("0.00000", CultureInfo.InvariantCulture),
             cs.lng < 0 ? "W" : "E",
-            (cs.groundspeed * 1.943844).ToString("0.0", CultureInfo.InvariantCulture),
-            cs.groundcourse.ToString("0.0", CultureInfo.InvariantCulture), DateTime.Now, 0, "E", "A");
+            (groundSpeedMs * 1.943844).ToString("0.0", CultureInfo.InvariantCulture),
+            cs.groundcourse.ToString("0.0", CultureInfo.InvariantCulture), now, 0, "E", "A");
         Send(line);
 
         var nextSend = DateTime.Now.AddMilliseconds(1000 / Math.Max(0.1, UpdateRateHz));

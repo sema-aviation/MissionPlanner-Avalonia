@@ -1,17 +1,22 @@
+using System;
+using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
-public partial class MainWindowViewModel : ViewModelBase {
+public partial class MainWindowViewModel : ViewModelBase, IDisposable {
+  private readonly GCSViews.ConfigurationView.ConfigParamLoadingViewModel _sharedParamLoading = new();
+
   public ConnectionViewModel Connection { get; } = new();
 
   public FlightDataViewModel FlightData { get; } = new();
   public FlightPlannerViewModel FlightPlanner { get; } = new();
-  public SetupViewModel Setup { get; } = new();
-  [System.Obsolete]
-  public ConfigViewModel Config { get; } = new();
-  public SimulationViewModel Simulation { get; } = new();
+  public SetupViewModel Setup { get; }
+  [Obsolete]
+  public ConfigViewModel Config { get; }
+  public SimulationViewModel Simulation { get; }
   public HelpViewModel Help { get; } = new();
 
   [ObservableProperty]
@@ -20,18 +25,26 @@ public partial class MainWindowViewModel : ViewModelBase {
   [ObservableProperty]
   private string _activeTab = "DATA";
 
-  public MainWindowViewModel() {
-    _currentScreen = FlightData;
+  private readonly Action _onRequestFlightData;
+  private bool _disposed;
 
-    Simulation.RequestFlightData += () =>
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => Navigate("DATA"));
+  [Obsolete]
+  public MainWindowViewModel() {
+    Setup = new SetupViewModel(_sharedParamLoading);
+    Config = new ConfigViewModel(_sharedParamLoading);
+    Simulation = new SimulationViewModel(Connection);
+    _currentScreen = FlightData;
+    FlightData.IsActive = true;
+
+    _onRequestFlightData = () => Dispatcher.UIThread.Post(() => Navigate("DATA"));
+    Simulation.RequestFlightData += _onRequestFlightData;
   }
 
   [RelayCommand]
   private void Navigate(string target) {
     ActiveTab = target;
-    CurrentScreen = target switch {
-      "DATA" => FlightData,
+    var next = target switch {
+      "DATA" => (ViewModelBase)FlightData,
       "PLAN" => FlightPlanner,
       "SETUP" => Setup,
       "CONFIG" => Config,
@@ -39,6 +52,13 @@ public partial class MainWindowViewModel : ViewModelBase {
       "HELP" => Help,
       _ => CurrentScreen,
     };
+    if (ReferenceEquals(next, CurrentScreen)) {
+      return;
+    }
+    FlightData.IsActive = ReferenceEquals(next, FlightData);
+    Setup.SetScreenActive(ReferenceEquals(next, Setup));
+    Config.SetScreenActive(ReferenceEquals(next, Config));
+    CurrentScreen = next;
   }
 
   [RelayCommand]
@@ -46,20 +66,43 @@ public partial class MainWindowViewModel : ViewModelBase {
       Services.Dialogs.OpenUrl("https://ardupilot.org/?utm_source=Menu&utm_campaign=MP");
 
   [RelayCommand]
-  private async System.Threading.Tasks.Task GetParams() {
-    if (AppState.comPort.BaseStream?.IsOpen != true) {
+  private async Task GetParams() {
+    if (!AppState.IsConnected) {
       return;
     }
-    await System.Threading.Tasks.Task.Run(() => AppState.comPort.getParamList());
+    try {
+      await Task.Run(() => AppState.comPort.getParamList());
+    } catch (Exception ex) {
+      await Services.Dialogs.Alert("Parameters", "Failed to fetch parameters: " + ex.Message);
+    }
   }
 
   [RelayCommand]
-  private async System.Threading.Tasks.Task SaveToEeprom() {
-    if (AppState.comPort.BaseStream?.IsOpen != true) {
+  private async Task SaveToEeprom() {
+    if (!AppState.IsConnected) {
       return;
     }
-    await System.Threading.Tasks.Task.Run(() =>
-        AppState.comPort.doCommand(AppState.comPort.MAV.sysid, AppState.comPort.MAV.compid,
-            MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, 0, 0, 0, 0, 0));
+    try {
+      await Task.Run(() =>
+          AppState.comPort.doCommand(AppState.comPort.MAV.sysid, AppState.comPort.MAV.compid,
+              MAVLink.MAV_CMD.PREFLIGHT_STORAGE, 1, 0, 0, 0, 0, 0, 0));
+    } catch (Exception ex) {
+      await Services.Dialogs.Alert("Save to EEPROM", "Command failed: " + ex.Message);
+    }
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    Simulation.RequestFlightData -= _onRequestFlightData;
+    Simulation.Dispose();
+    FlightData.Dispose();
+    FlightPlanner.Dispose();
+    Setup.Dispose();
+    Config.Dispose();
+    _sharedParamLoading.Dispose();
+    Connection.Dispose();
   }
 }

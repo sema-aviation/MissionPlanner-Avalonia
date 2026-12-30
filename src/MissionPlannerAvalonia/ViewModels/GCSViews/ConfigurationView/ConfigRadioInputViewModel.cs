@@ -8,7 +8,7 @@ using MissionPlanner.ArduPilot;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
+public partial class ConfigRadioInputViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
   private readonly float[] _min = new float[16];
@@ -71,8 +71,20 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
-    _timer.Start();
     _startup = false;
+  }
+
+  public void OnActivated() => _timer.Start();
+
+  public void OnDeactivated() => _timer.Stop();
+
+  private int SafeChannel(string paramName, int fallback) {
+    double v = P(paramName);
+    if (!double.IsFinite(v)) {
+      return fallback;
+    }
+    int ch = (int)Math.Round(v);
+    return ch is >= 1 and <= 16 ? ch : fallback;
   }
 
   private void Setup() {
@@ -81,10 +93,10 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
     ShowReverse = fw != Firmwares.ArduCopter2;
 
     if (Has("RCMAP_ROLL")) {
-      _chRoll = (int)P("RCMAP_ROLL");
-      _chPitch = (int)P("RCMAP_PITCH");
-      _chThro = (int)P("RCMAP_THROTTLE");
-      _chYaw = (int)P("RCMAP_YAW");
+      _chRoll = SafeChannel("RCMAP_ROLL", 1);
+      _chPitch = SafeChannel("RCMAP_PITCH", 2);
+      _chThro = SafeChannel("RCMAP_THROTTLE", 3);
+      _chYaw = SafeChannel("RCMAP_YAW", 4);
     }
 
     RevRoll = P($"RC{_chRoll}_REVERSED") == 1;
@@ -145,24 +157,30 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
     if (_startup || !IsConnected || !Has(name)) {
       return;
     }
-    _ = Task.Run(() => _comPort.setParam(name, value));
+    _ = Task.Run(() => {
+      try {
+        _comPort.setParam(name, value);
+      } catch {
+      }
+    });
   }
 
   [RelayCommand]
-  private void BindDsm2() => Bind(0);
+  private Task BindDsm2() => BindAsync(0);
   [RelayCommand]
-  private void BindDsmX() => Bind(1);
+  private Task BindDsmX() => BindAsync(1);
   [RelayCommand]
-  private void BindDsm8() => Bind(2);
+  private Task BindDsm8() => BindAsync(2);
 
-  private void Bind(int dsmType) {
+  private async Task BindAsync(int dsmType) {
     if (!IsConnected) {
       Status = "Not connected — cannot bind.";
       return;
     }
     try {
-      _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid,
-          MAVLink.MAV_CMD.START_RX_PAIR, 0, dsmType, 0, 0, 0, 0, 0);
+      await AppState.RunMavCommandAsync(() =>
+          _comPort.doCommand(_comPort.MAV.sysid, _comPort.MAV.compid,
+              MAVLink.MAV_CMD.START_RX_PAIR, 0, dsmType, 0, 0, 0, 0, 0));
       Status = "Put the transmitter in bind mode — receiver is waiting.";
     } catch {
       Status = "Error binding receiver.";
@@ -199,33 +217,45 @@ public partial class ConfigRadioInputViewModel : ViewModelBase, IDisposable {
       return;
     }
 
-    Status = "Ensure sticks centered + throttle down, writing RCn_MIN/MAX/TRIM…";
+    bool proceed = await Services.Dialogs.Confirm(
+        "Complete Radio Calibration",
+        "Ensure all sticks are centered and throttle is DOWN before saving trims. Continue?");
+    if (!proceed) {
+      Status = "Calibration cancelled before writing.";
+      return;
+    }
+
+    Status = "Writing RCn_MIN/MAX/TRIM…";
     var cs = _comPort.MAV.cs;
     float[] center = {
       cs.ch1in, cs.ch2in, cs.ch3in, cs.ch4in, cs.ch5in, cs.ch6in, cs.ch7in, cs.ch8in,
       cs.ch9in, cs.ch10in, cs.ch11in, cs.ch12in, cs.ch13in, cs.ch14in, cs.ch15in, cs.ch16in,
     };
     int ok = 0;
-    for (int a = 0; a < 16; a++) {
-      _trim[a] = Math.Min(Math.Max(center[a], _min[a]), _max[a]);
-      bool valid = _min[a] < _max[a] && _min[a] != 0 && _max[a] != 0 &&
-                   _trim[a] <= _max[a] && _trim[a] >= _min[a] && _trim[a] != 0;
-      if (!valid) {
-        continue;
+    try {
+      for (int a = 0; a < 16; a++) {
+        _trim[a] = Math.Min(Math.Max(center[a], _min[a]), _max[a]);
+        bool valid = _min[a] < _max[a] && _min[a] != 0 && _max[a] != 0 &&
+                     _trim[a] <= _max[a] && _trim[a] >= _min[a] && _trim[a] != 0;
+        if (!valid) {
+          continue;
+        }
+        int n = a + 1;
+        float mn = _min[a], mx = _max[a], tr = _trim[a];
+        if (await Task.Run(() => _comPort.setParam($"RC{n}_MIN", mn, true))) {
+          ok++;
+        }
+        await Task.Run(() => _comPort.setParam($"RC{n}_MAX", mx, true));
+        await Task.Run(() => _comPort.setParam($"RC{n}_TRIM", tr, true));
       }
-      int n = a + 1;
-      float mn = _min[a], mx = _max[a], tr = _trim[a];
-      if (await Task.Run(() => _comPort.setParam($"RC{n}_MIN", mn, true))) {
-        ok++;
-      }
-      await Task.Run(() => _comPort.setParam($"RC{n}_MAX", mx, true));
-      await Task.Run(() => _comPort.setParam($"RC{n}_TRIM", tr, true));
+      Status = $"Calibration written ({ok} channels). Normal values ~1100 | 1900.";
+    } catch (Exception ex) {
+      Status = $"Calibration write error ({ok} written): {ex.Message}";
     }
 
     try {
       _comPort.requestDatastream(MAVLink.MAV_DATA_STREAM.RC_CHANNELS, 2);
     } catch { }
-    Status = $"Calibration written ({ok} channels). Normal values ~1100 | 1900.";
   }
 
   public void Dispose() => _timer.Stop();

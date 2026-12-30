@@ -15,7 +15,8 @@ public class ConfigViewModel : BackstageViewModel {
       IsCopter && AppState.comPort.MAV.param.ContainsKey("H_SWASH_TYPE");
 
   [System.Obsolete]
-  public ConfigViewModel() : base(persistKey: "config_lastpage") {
+  public ConfigViewModel(ConfigParamLoadingViewModel? sharedParamLoading = null)
+      : base(persistKey: "config_lastpage", sharedParamLoading: sharedParamLoading) {
     Add("Flight Modes", () => new ConfigFlightModesViewModel(), requiresConnection: true);
     Add("Standard Params", () => new ConfigFriendlyParamsViewModel(advanced: false), requiresConnection: true);
     Add("Advanced Params", () => new ConfigFriendlyParamsViewModel(advanced: true), advanced: true, requiresConnection: true);

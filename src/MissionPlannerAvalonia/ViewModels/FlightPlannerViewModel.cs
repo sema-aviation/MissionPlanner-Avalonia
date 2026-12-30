@@ -14,9 +14,11 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels;
 
-public partial class FlightPlannerViewModel : ViewModelBase {
+public partial class FlightPlannerViewModel : ViewModelBase, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private bool _recomputing;
+  private bool _wasConnected;
+  private bool _disposed;
 
   public event Action? WaypointsChanged;
 
@@ -41,6 +43,47 @@ public partial class FlightPlannerViewModel : ViewModelBase {
       _verifyHeight = s.GetBoolean("fpverifyheight", false);
     } catch {
 
+    }
+    _wasConnected = AppState.IsConnected;
+    AppState.ConnectionChanged += OnConnectionChanged;
+  }
+
+  private void OnConnectionChanged() {
+    if (_disposed) {
+      return;
+    }
+    bool connected = AppState.IsConnected;
+    bool newlyConnected = connected && !_wasConnected;
+    _wasConnected = connected;
+    if (!newlyConnected) {
+      return;
+    }
+    try {
+      if (!Settings.Instance.GetBoolean("loadwpsonconnect", false)) {
+        return;
+      }
+    } catch {
+      return;
+    }
+    Dispatcher.UIThread.Post(async () => {
+      try {
+        if (!_disposed && AppState.IsConnected) {
+          await ReadWaypoints();
+        }
+      } catch {
+      }
+    });
+  }
+
+  public void Dispose() {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    AppState.ConnectionChanged -= OnConnectionChanged;
+    Waypoints.CollectionChanged -= OnWaypointsCollectionChanged;
+    foreach (var r in Waypoints) {
+      r.PropertyChanged -= OnRowChanged;
     }
   }
 
@@ -259,7 +302,6 @@ public partial class FlightPlannerViewModel : ViewModelBase {
   public bool IsConnected => _comPort.BaseStream?.IsOpen == true;
 
   [RelayCommand]
-  [Obsolete]
   private async Task ReadWaypoints() {
     if (!IsConnected) {
       Status = "Not connected.";
@@ -268,27 +310,75 @@ public partial class FlightPlannerViewModel : ViewModelBase {
     var type = CurrentMissionType;
     Status = $"Reading {MissionType.ToLowerInvariant()}…";
     try {
-      var rows = await Task.Run(async () => {
-        var list = new List<WpRow>();
-        if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
-          ushort count = _comPort.getWPCount(type);
-          for (ushort i = 0; i < count; i++) {
-            list.Add(WpRow.From(i, _comPort.getWP(i, type)));
-          }
-        } else {
-
-          var locs = await mav_mission.download(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type);
-          for (int i = 0; i < locs.Count; i++) {
-            list.Add(WpRow.From(i, locs[i]));
-          }
-        }
-        return list;
-      });
+      var locs = await AppState.RunMavCommandAsync(async () =>
+          await mav_mission.download(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type)
+              .ConfigureAwait(false)).Unwrap();
+      var (home, rows) = UnpackDownloadedMission(type, locs, CurrentState.multiplieralt);
+      if (home is { } h) {
+        HomeLat = h.Lat;
+        HomeLng = h.Lng;
+        HomeAlt = h.Alt;
+      }
       Replace(rows);
       Status = $"Read {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
     } catch (Exception ex) {
       Status = "Read failed: " + ex.Message;
     }
+  }
+
+  internal static ((double Lat, double Lng, double Alt)? Home, List<WpRow> Rows)
+      UnpackDownloadedMission(
+          MAVLink.MAV_MISSION_TYPE type,
+          IReadOnlyList<Locationwp> locs,
+          float altMultiplier) {
+    float mult = altMultiplier > 0 && float.IsFinite(altMultiplier) ? altMultiplier : 1f;
+    var rows = new List<WpRow>();
+    (double Lat, double Lng, double Alt)? home = null;
+    int startIdx = 0;
+
+    // ArduPilot always stores Home at seq 0 for MAV_MISSION_TYPE.MISSION.
+    if (type == MAVLink.MAV_MISSION_TYPE.MISSION && locs.Count > 0) {
+      var h = locs[0];
+      home = (h.lat, h.lng, h.alt * mult);
+      startIdx = 1;
+    }
+
+    for (int i = startIdx; i < locs.Count; i++) {
+      var row = WpRow.From(rows.Count + 1, locs[i]);
+      row.Alt = locs[i].alt * mult;
+      rows.Add(row);
+    }
+    return (home, rows);
+  }
+
+  internal static List<Locationwp> BuildMissionUploadList(
+      MAVLink.MAV_MISSION_TYPE type,
+      IReadOnlyList<WpRow> rows,
+      double homeLat,
+      double homeLng,
+      double homeAlt,
+      float altMultiplier) {
+    float mult = altMultiplier > 0 && float.IsFinite(altMultiplier) ? altMultiplier : 1f;
+    var list = new List<Locationwp>(rows.Count + 1);
+
+    if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
+      // Upstream FlightPlanner always prepends Home (MAV_FRAME.GLOBAL) at seq 0 so ArduPilot
+      // never skips the user's first waypoint (e.g. TAKEOFF / WP1).
+      list.Add(new Locationwp {
+        id = (ushort)MAVLink.MAV_CMD.WAYPOINT,
+        frame = (byte)MAVLink.MAV_FRAME.GLOBAL,
+        lat = double.IsFinite(homeLat) ? homeLat : 0,
+        lng = double.IsFinite(homeLng) ? homeLng : 0,
+        alt = double.IsFinite(homeAlt) ? (float)(homeAlt / mult) : 0f,
+      });
+    }
+
+    foreach (var r in rows) {
+      var loc = r.ToLocationwp();
+      loc.alt = (float)(r.Alt / mult);
+      list.Add(loc);
+    }
+    return list;
   }
 
   [RelayCommand]
@@ -306,6 +396,15 @@ public partial class FlightPlannerViewModel : ViewModelBase {
       return;
     }
     if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
+      if (rows.Any(r => (MAVLink.MAV_FRAME)r.Frame == MAVLink.MAV_FRAME.GLOBAL)) {
+        bool confirmAbs = await Services.Dialogs.Confirm(
+            "Absolute Altitude",
+            "One or more waypoints use Absolute (AMSL) altitude. Continue uploading?");
+        if (!confirmAbs) {
+          Status = "Write cancelled.";
+          return;
+        }
+      }
       for (int a = 0; a < rows.Count; a++) {
         var cmd = (MAVLink.MAV_CMD)rows[a].Command;
         if (rows[a].Command < (ushort)MAVLink.MAV_CMD.LAST
@@ -320,22 +419,18 @@ public partial class FlightPlannerViewModel : ViewModelBase {
         }
       }
     }
+
+    var uploadList = BuildMissionUploadList(
+        type, rows, HomeLat, HomeLng, HomeAlt, CurrentState.multiplieralt);
     Status = $"Writing {rows.Count} {MissionType.ToLowerInvariant()} point(s)…";
     try {
-      await Task.Run(async () => {
+      await AppState.RunMavCommandAsync(async () => {
         if (type == MAVLink.MAV_MISSION_TYPE.MISSION) {
           WriteRadiusParams();
-          _comPort.setWPTotal((ushort)rows.Count, type);
-          for (int i = 0; i < rows.Count; i++) {
-            _comPort.setWP(rows[i].ToLocationwp(), (ushort)i,
-                (MAVLink.MAV_FRAME)rows[i].Frame, (byte)(i == 0 ? 1 : 0));
-          }
-          _comPort.setWPACK(type);
-        } else {
-          await mav_mission.upload(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type,
-              rows.Select(r => r.ToLocationwp()).ToList());
         }
-      });
+        await mav_mission.upload(_comPort, _comPort.MAV.sysid, _comPort.MAV.compid, type,
+            uploadList).ConfigureAwait(false);
+      }).Unwrap();
       Status = $"Wrote {rows.Count} {MissionType.ToLowerInvariant()} point(s).";
     } catch (Exception ex) {
       Status = "Write failed: " + ex.Message;
@@ -355,9 +450,11 @@ public partial class FlightPlannerViewModel : ViewModelBase {
       sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", w.Lng, w.Lat, w.Alt));
     }
     sb.AppendLine("</coordinates></LineString></Placemark></Document></kml>");
-    var path = Path.Combine(Path.GetTempPath(), "mission.kml");
+    var dir = Path.Combine(Services.AppPaths.CacheRoot, "kml");
+    Directory.CreateDirectory(dir);
+    var path = Path.Combine(dir, "mission.kml");
     File.WriteAllText(path, sb.ToString());
-    Services.Dialogs.OpenUrl(path);
+    Services.Dialogs.OpenLocalFile(path);
     return "Opened mission KML.";
   }
 
@@ -385,10 +482,10 @@ public partial class FlightPlannerViewModel : ViewModelBase {
                 "\t",
                 new[]
                 {
-                            i.ToString(),
+                            i.ToString(CultureInfo.InvariantCulture),
                             i == 0 ? "1" : "0",
-                            "3",
-                            ((int)w.Command).ToString(),
+                            w.Frame.ToString(CultureInfo.InvariantCulture),
+                            ((int)w.Command).ToString(CultureInfo.InvariantCulture),
                             F(w.P1),
                             F(w.P2),
                             F(w.P3),
@@ -421,6 +518,9 @@ public partial class FlightPlannerViewModel : ViewModelBase {
         rows.Add(
             new WpRow {
               Seq = int.Parse(t[0], CultureInfo.InvariantCulture),
+              Frame = byte.TryParse(t[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var fr)
+                  ? fr
+                  : (byte)MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT,
               Command = (ushort)int.Parse(t[3], CultureInfo.InvariantCulture),
               P1 = D(t[4]),
               P2 = D(t[5]),
@@ -841,12 +941,56 @@ public partial class FlightPlannerViewModel : ViewModelBase {
     return h.currenttype == srtm.tiletype.invalid ? 0 : h.alt * CurrentState.multiplieralt;
   }
 
-  public void MoveWaypoint(int seq, double lat, double lng) {
+  public void MoveWaypoint(int seq, double lat, double lng, bool notifyMap = true) {
     var row = Waypoints.FirstOrDefault(r => r.Seq == seq);
     if (row == null) {
       return;
     }
 
+    bool prev = _recomputing;
+    _recomputing = true;
+    try {
+      ApplyWaypointMove(row, lat, lng);
+    } finally {
+      _recomputing = prev;
+    }
+
+    RecomputeGrid();
+    if (notifyMap) {
+      WaypointsChanged?.Invoke();
+    }
+  }
+
+  public void MoveWaypointsBatch(IReadOnlyList<(int Seq, double Lat, double Lng)> moves,
+      bool notifyMap = true) {
+    if (moves.Count == 0) {
+      return;
+    }
+
+    bool prev = _recomputing;
+    _recomputing = true;
+    bool any = false;
+    try {
+      foreach (var (seq, lat, lng) in moves) {
+        var row = Waypoints.FirstOrDefault(r => r.Seq == seq);
+        if (row != null) {
+          ApplyWaypointMove(row, lat, lng);
+          any = true;
+        }
+      }
+    } finally {
+      _recomputing = prev;
+    }
+
+    if (any) {
+      RecomputeGrid();
+      if (notifyMap) {
+        WaypointsChanged?.Invoke();
+      }
+    }
+  }
+
+  private void ApplyWaypointMove(WpRow row, double lat, double lng) {
     if (VerifyHeight
         && (MAVLink.MAV_FRAME)row.Frame != MAVLink.MAV_FRAME.GLOBAL_TERRAIN_ALT) {
       var oldT = srtm.getAltitude(row.Lat, row.Lng);

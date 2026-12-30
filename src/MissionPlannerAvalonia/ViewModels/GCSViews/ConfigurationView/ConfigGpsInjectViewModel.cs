@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -14,7 +15,7 @@ using MissionPlanner.Utilities;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
+public partial class ConfigGpsInjectViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   public const string NtripOption = "NTRIP";
 
   private static readonly IBrush _seenBrush = Brushes.ForestGreen;
@@ -192,19 +193,24 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
     LoadActiveBasePos();
     LoadSeptentrioSettings();
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
-    _timer.Tick += (_, _) => UpdateStats();
-    _timer.Start();
+    _timer.Tick += (_, _) => {
+      try {
+        UpdateStats();
+      } catch {
+      }
+    };
   }
+
+  public void OnActivated() => _timer.Start();
+
+  public void OnDeactivated() => _timer.Stop();
 
   [RelayCommand]
   private void RefreshPorts() {
     var existing = SelectedPort;
     var ports = new ObservableCollection<string>();
-    try {
-      foreach (var name in SerialPort.GetPortNames()) {
-        ports.Add(name);
-      }
-    } catch {
+    foreach (var name in Services.SerialPortDiscovery.GetPorts()) {
+      ports.Add(name);
     }
     ports.Add(NtripOption);
     Ports = ports;
@@ -215,7 +221,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
 
   [RelayCommand]
   [Obsolete]
-  private void ToggleConnect() {
+  private async Task ToggleConnect() {
     if (Connected) {
       StopWorker();
       Status = "Disconnected.";
@@ -223,31 +229,43 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
       return;
     }
 
+    bool isNtrip = IsNtrip;
+    string host = Host;
+    string selectedPort = SelectedPort;
+    string selectedBaud = SelectedBaud;
+    bool ntripV1 = NtripV1;
+    bool sendGga = SendGga;
+    string ntripUrl = isNtrip ? BuildUrl() : "";
+
     ICommsSerial comm;
     try {
-      if (IsNtrip) {
-        if (string.IsNullOrWhiteSpace(Host)) {
+      if (isNtrip) {
+        if (string.IsNullOrWhiteSpace(host)) {
           Status = "NTRIP host is required.";
           return;
         }
-        var ntrip = new CommsNTRIP { ntrip_v1 = NtripV1 };
-        if (SendGga) {
+        Status = "Connecting to NTRIP…";
+        var ntrip = new CommsNTRIP { ntrip_v1 = ntripV1 };
+        if (sendGga) {
           var cs = _comPort.MAV.cs;
           ntrip.lat = cs.lat;
           ntrip.lng = cs.lng;
-          ntrip.alt = cs.altasl;
+          ntrip.alt = CurrentState.multiplieralt > 0
+              ? cs.altasl / CurrentState.multiplieralt
+              : cs.altasl;
         }
-        ntrip.Open(BuildUrl());
+        await Task.Run(() => ntrip.Open(ntripUrl));
         comm = ntrip;
       } else {
-        if (string.IsNullOrWhiteSpace(SelectedPort)) {
+        if (string.IsNullOrWhiteSpace(selectedPort)) {
           Status = "Select a serial port.";
           return;
         }
-        var sp = new SerialPort { PortName = SelectedPort };
-        sp.BaudRate = int.Parse(SelectedBaud, CultureInfo.InvariantCulture);
+        Status = $"Opening {selectedPort}…";
+        var sp = new SerialPort { PortName = selectedPort };
+        sp.BaudRate = int.Parse(selectedBaud, CultureInfo.InvariantCulture);
         sp.ReadBufferSize = 1024 * 64;
-        sp.Open();
+        await Task.Run(() => sp.Open());
         comm = sp;
       }
     } catch (Exception ex) {
@@ -260,18 +278,21 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
 
     if (_autoConfigUbx) {
       try {
-        _ubx.SetupM8P(comm, M8p130Plus);
-        if (_basePos != PointLatLngAlt.Zero) {
-          _ubx.SetupBasePos(comm, _basePos, 0, 0, true);
-          _ubx.SetupBasePos(comm, _basePos, 0, 0, false);
-        }
+        bool m8p = M8p130Plus;
+        var basePos = _basePos;
+        await Task.Run(() => {
+          _ubx.SetupM8P(comm, m8p);
+          if (basePos != PointLatLngAlt.Zero) {
+            _ubx.SetupBasePos(comm, basePos, 0, 0, true);
+            _ubx.SetupBasePos(comm, basePos, 0, 0, false);
+          }
+        });
         Status = "Connected — UBlox configured, injecting RTCM.";
       } catch (Exception ex) {
-
         Status = "Connected (auto-config failed: " + ex.Message + ").";
       }
     } else if (AutoConfig && SelectedReceiverType == "Septentrio" && comm is SerialPort) {
-      ConfigureSeptentrio(comm);
+      await ConfigureSeptentrioAsync(comm);
     } else if (AutoConfig && SelectedReceiverType != "UBlox M8P/F9P") {
       Status = "Connected. Auto-config for " + SelectedReceiverType +
                " is not supported here; inject only.";
@@ -315,16 +336,21 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
 
   private void StopWorker() {
     _running = false;
+    var comm = _comm;
+    _comm = null;
+    try {
+      comm?.Close();
+    } catch {
+    }
+    try {
+      comm?.Dispose();
+    } catch {
+    }
     try {
       _worker?.Join(1000);
     } catch {
     }
     _worker = null;
-    try {
-      _comm?.Close();
-    } catch {
-    }
-    _comm = null;
   }
 
   [Obsolete]
@@ -645,14 +671,14 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void ApplySeptentrioRtcm() {
+  private async Task ApplySeptentrioRtcm() {
     var comm = _comm;
     if (comm == null || !comm.IsOpen || comm is not SerialPort) {
       Status = "Connect to a Septentrio receiver on a serial port first.";
       return;
     }
     try {
-      ApplySeptentrioRtcmTo(comm);
+      await ApplySeptentrioRtcmToAsync(comm);
       Status = "Septentrio RTCM settings updated.";
     } catch (Septentrio.FailedAckException) {
       Status = "Septentrio RTCM configuration failed (no ACK).";
@@ -662,14 +688,14 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
   }
 
   [RelayCommand]
-  private void ApplySeptentrioPosition() {
+  private async Task ApplySeptentrioPosition() {
     var comm = _comm;
     if (comm == null || !comm.IsOpen || comm is not SerialPort) {
       Status = "Connect to a Septentrio receiver on a serial port first.";
       return;
     }
     try {
-      ApplySeptentrioPositionTo(comm);
+      await ApplySeptentrioPositionToAsync(comm);
       Status = "Septentrio base position updated.";
     } catch (Septentrio.FailedAckException) {
       Status = "Septentrio fixed position configuration failed (no ACK).";
@@ -678,11 +704,11 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
     }
   }
 
-  private void ConfigureSeptentrio(ICommsSerial comm) {
+  private async Task ConfigureSeptentrioAsync(ICommsSerial comm) {
     try {
-      Septentrio.ConfigureBaseReceiver(comm).GetAwaiter().GetResult();
-      ApplySeptentrioPositionTo(comm);
-      ApplySeptentrioRtcmTo(comm);
+      await Septentrio.ConfigureBaseReceiver(comm);
+      await ApplySeptentrioPositionToAsync(comm);
+      await ApplySeptentrioRtcmToAsync(comm);
       Status = "Connected — Septentrio configured, injecting RTCM.";
     } catch (Septentrio.FailedAckException) {
       Status = "Connected (Septentrio auto-config failed: no ACK).";
@@ -691,7 +717,7 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
     }
   }
 
-  private void ApplySeptentrioRtcmTo(ICommsSerial comm) {
+  private async Task ApplySeptentrioRtcmToAsync(ICommsSerial comm) {
     var signals = Septentrio.RTCMSignals.None;
     if (SeptentrioGps) {
       signals |= Septentrio.RTCMSignals.Gps;
@@ -712,40 +738,39 @@ public partial class ConfigGpsInjectViewModel : ViewModelBase, IDisposable {
       _ => Septentrio.RTCMLevel.Basic,
     };
 
-    Septentrio.SetEnabledRTCM(comm, level, signals).GetAwaiter().GetResult();
-    Septentrio.SetRTCMInterval(comm, (float)ParseDouble(SeptentrioRtcmInterval))
-        .GetAwaiter().GetResult();
+    float interval = (float)ParseDouble(SeptentrioRtcmInterval);
+    await Septentrio.SetEnabledRTCM(comm, level, signals);
+    await Septentrio.SetRTCMInterval(comm, interval);
     PersistSeptentrioRtcm();
   }
 
-  private void ApplySeptentrioPositionTo(ICommsSerial comm) {
+  private async Task ApplySeptentrioPositionToAsync(ICommsSerial comm) {
     if (SeptentrioFixedPosition) {
-      Septentrio.SetBasePosition(comm, (float)ParseDouble(SeptentrioLat),
-          (float)ParseDouble(SeptentrioLng), (float)ParseDouble(SeptentrioAlt))
-          .GetAwaiter().GetResult();
+      await Septentrio.SetBasePosition(comm, (float)ParseDouble(SeptentrioLat),
+          (float)ParseDouble(SeptentrioLng), (float)ParseDouble(SeptentrioAlt));
     } else {
-      Septentrio.SetAutoBasePosition(comm).GetAwaiter().GetResult();
+      await Septentrio.SetAutoBasePosition(comm);
     }
     PersistSeptentrioPosition();
   }
 
-  partial void OnSelectedSeptentrioRtcmLevelChanged(string value) => MaybeApplySeptentrioRtcm();
+  partial void OnSelectedSeptentrioRtcmLevelChanged(string value) => _ = MaybeApplySeptentrioRtcmAsync();
 
-  partial void OnSeptentrioGpsChanged(bool value) => MaybeApplySeptentrioRtcm();
+  partial void OnSeptentrioGpsChanged(bool value) => _ = MaybeApplySeptentrioRtcmAsync();
 
-  partial void OnSeptentrioGlonassChanged(bool value) => MaybeApplySeptentrioRtcm();
+  partial void OnSeptentrioGlonassChanged(bool value) => _ = MaybeApplySeptentrioRtcmAsync();
 
-  partial void OnSeptentrioGalileoChanged(bool value) => MaybeApplySeptentrioRtcm();
+  partial void OnSeptentrioGalileoChanged(bool value) => _ = MaybeApplySeptentrioRtcmAsync();
 
-  partial void OnSeptentrioBeidouChanged(bool value) => MaybeApplySeptentrioRtcm();
+  partial void OnSeptentrioBeidouChanged(bool value) => _ = MaybeApplySeptentrioRtcmAsync();
 
-  private void MaybeApplySeptentrioRtcm() {
+  private async Task MaybeApplySeptentrioRtcmAsync() {
     var comm = _comm;
     if (comm == null || !comm.IsOpen || comm is not SerialPort || !IsSeptentrio) {
       return;
     }
     try {
-      ApplySeptentrioRtcmTo(comm);
+      await ApplySeptentrioRtcmToAsync(comm);
     } catch (Exception ex) {
       Status = "Septentrio RTCM configuration failed: " + ex.Message;
     }

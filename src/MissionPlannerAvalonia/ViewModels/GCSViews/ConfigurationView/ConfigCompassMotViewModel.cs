@@ -9,7 +9,7 @@ using MissionPlannerAvalonia.Controls;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
+public partial class ConfigCompassMotViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
   private LivePlot? _plot;
@@ -20,6 +20,14 @@ public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
     _timer.Tick += (_, _) => PumpMessages();
   }
+
+  public void OnActivated() {
+    if (_inCompassMot) {
+      _timer.Start();
+    }
+  }
+
+  public void OnDeactivated() => _timer.Stop();
 
   public string Instructions =>
       "Measures interference on the compass from the motors. REMOVE ALL PROPELLERS, secure the "
@@ -129,10 +137,27 @@ public partial class ConfigCompassMotViewModel : ViewModelBase, IDisposable {
     return true;
   }
 
+  private int _lastMessageCount = -1;
+
   private void PumpMessages() {
-    var sb = new StringBuilder();
-    _comPort.MAV.cs.messages.ForEach(x => sb.AppendLine(x.message));
-    Log = sb.ToString();
+    try {
+      var list = _comPort.MAV.cs.messages;
+      if (list is null) {
+        return;
+      }
+      var snapshot = list.ToArray();
+      if (snapshot.Length == _lastMessageCount) {
+        return;
+      }
+      _lastMessageCount = snapshot.Length;
+      var sb = new StringBuilder();
+      foreach (var item in snapshot) {
+        sb.AppendLine(item.message);
+      }
+      Log = sb.ToString();
+    } catch {
+      // Transient concurrent modification while SerialReaderLoop appends STATUSTEXT; retry next tick.
+    }
   }
 
   public void Dispose() {

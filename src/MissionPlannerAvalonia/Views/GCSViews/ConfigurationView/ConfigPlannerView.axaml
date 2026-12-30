@@ -132,17 +132,23 @@
           <NumericUpDown Classes="md" Minimum="0" Maximum="10000" Increment="10" FormatString="0" Value="{Binding LineLength}" />
         </c:FormField>
         <c:FormField Label="Secondary Style" LabelWidth="100">
-          <ComboBox Classes="md" ItemsSource="{Binding SecondaryDisplayStyleOptions}" SelectedItem="{Binding SecondaryDisplayStyle}" />
+          <ComboBox Classes="md" ItemsSource="{Binding SecondaryDisplayStyleOptions}" SelectedItem="{Binding SecondaryDisplayStyle}"
+                    IsEnabled="False" ToolTip.Tip="Multi-vehicle secondary icon styling is not yet ported." />
         </c:FormField>
         <c:FormField Label="Map Cache" LabelWidth="70">
-          <ComboBox Classes="md" ItemsSource="{Binding MapCacheOptions}" SelectedItem="{Binding MapCache}" />
+          <ComboBox Classes="md" ItemsSource="{Binding MapCacheOptions}" SelectedItem="{Binding MapCache}"
+                    IsEnabled="False" ToolTip.Tip="Offline map cache mode selection is not yet ported." />
         </c:FormField>
       </StackPanel>
       <WrapPanel Margin="0,6,0,0">
-        <CheckBox Content="Show Airports" IsChecked="{Binding ShowAirports, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Show No-Fly Zones" IsChecked="{Binding ShowNoFly, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Show TFR" IsChecked="{Binding ShowTfr, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Enable ADSB" IsChecked="{Binding EnableAdsb, Mode=TwoWay}" Margin="0,0,12,0" />
+        <CheckBox Content="Show Airports" IsChecked="{Binding ShowAirports, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="External airport feed overlay is not yet ported." />
+        <CheckBox Content="Show No-Fly Zones" IsChecked="{Binding ShowNoFly, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="Use Flight Planner right-click → Load NoFly Overlay for KML/KMZ zones." />
+        <CheckBox Content="Show TFR" IsChecked="{Binding ShowTfr, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="External FAA TFR feed overlay is not yet ported." />
+        <CheckBox Content="Enable ADSB" IsChecked="{Binding EnableAdsb, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="External ADS-B server feed is not yet ported." />
       </WrapPanel>
 
       <TextBlock Classes="grp" Text="Logs" />
@@ -153,13 +159,13 @@
 
       <TextBlock Classes="grp" Text="Advanced" />
       <WrapPanel>
-        <CheckBox Content="Beta Updates" IsChecked="{Binding BetaUpdates, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Password Protect" IsChecked="{Binding PasswordProtect, Mode=TwoWay}" Margin="0,0,12,0" />
+        <CheckBox Content="Beta Updates" IsChecked="{Binding BetaUpdates, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="Beta update channel is not yet available." />
+        <CheckBox Content="Password Protect" IsChecked="{Binding PasswordProtect, Mode=TwoWay}" Margin="0,0,12,0"
+                  IsEnabled="False" ToolTip.Tip="Password protection is not yet ported." />
         <CheckBox Content="Auto Param Commit" IsChecked="{Binding AutoParamCommit, Mode=TwoWay}" Margin="0,0,12,0" />
         <CheckBox Content="Params Background Load" IsChecked="{Binding ParamsBg, Mode=TwoWay}" Margin="0,0,12,0" />
         <CheckBox Content="Slow Machine" IsChecked="{Binding SlowMachine, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Use GDI+ (restart)" IsChecked="{Binding GdiPlus, Mode=TwoWay}" Margin="0,0,12,0" />
-        <CheckBox Content="Analytics Opt-Out" IsChecked="{Binding AnalyticsOptOut, Mode=TwoWay}" Margin="0,0,12,0" />
       </WrapPanel>
     </StackPanel>
   </ScrollViewer>

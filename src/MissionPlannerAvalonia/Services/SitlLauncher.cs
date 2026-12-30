@@ -116,25 +116,32 @@ public class SitlLauncher {
       extra = (extra + " --wipe").Trim();
     }
 
-    var args =
-        $"--model {model} --home {home} -O{home} -s{speed} -I0 --serial0 tcp:0";
-    if (!string.IsNullOrEmpty(extra)) {
-      args += " " + extra;
-    }
-
     var psi = new ProcessStartInfo {
       FileName = binary,
-      Arguments = args,
       WorkingDirectory = workdir,
       UseShellExecute = false,
       RedirectStandardOutput = true,
       RedirectStandardError = true,
       CreateNoWindow = true,
     };
+    psi.ArgumentList.Add("--model");
+    psi.ArgumentList.Add(model);
+    psi.ArgumentList.Add("--home");
+    psi.ArgumentList.Add(home);
+    psi.ArgumentList.Add("-O" + home);
+    psi.ArgumentList.Add("-s" + speed);
+    psi.ArgumentList.Add("-I0");
+    psi.ArgumentList.Add("--serial0");
+    psi.ArgumentList.Add("tcp:0");
+    if (!string.IsNullOrEmpty(extra)) {
+      foreach (var tok in extra.Split(' ', StringSplitOptions.RemoveEmptyEntries)) {
+        psi.ArgumentList.Add(tok);
+      }
+    }
     psi.EnvironmentVariables["HOME"] = workdir;
 
     try {
-      Emit($"Starting SITL: {Path.GetFileName(binary)} {args}");
+      Emit($"Starting SITL: {Path.GetFileName(binary)} {string.Join(" ", psi.ArgumentList)}");
       _process = Process.Start(psi);
     } catch (Exception ex) {
       Emit($"Failed to start SITL process: {ex.Message}");
@@ -231,11 +238,20 @@ public class SitlLauncher {
     }
   }
 
-  private static string SafeDir(string model) {
-    foreach (var c in Path.GetInvalidFileNameChars()) {
-      model = model.Replace(c, '_');
+  internal static string SafeDir(string model) {
+    if (string.IsNullOrWhiteSpace(model)) {
+      return "sitl";
     }
-    return string.IsNullOrEmpty(model) ? "sitl" : model;
+    var sb = new System.Text.StringBuilder(model.Length);
+    foreach (var c in model) {
+      if (char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '+') {
+        sb.Append(c);
+      } else {
+        sb.Append('_');
+      }
+    }
+    string sanitized = sb.ToString().Trim('_');
+    return string.IsNullOrEmpty(sanitized) || sanitized is "." or ".." ? "sitl" : sanitized;
   }
 
   private async Task<string?> EnsureBinaryAsync(string exeName, SitlChannel channel) {
@@ -346,7 +362,7 @@ public class SitlLauncher {
       }
 
       var url = u.GetString();
-      if (url == null) {
+      if (url == null || !IsAllowedFirmwareUrl(url)) {
         continue;
       }
 
@@ -366,7 +382,15 @@ public class SitlLauncher {
     return fallback;
   }
 
+  internal static bool IsAllowedFirmwareUrl(string url) =>
+      Uri.TryCreate(url, UriKind.Absolute, out var uri)
+      && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+      && string.Equals(uri.Host, "firmware.ardupilot.org", StringComparison.OrdinalIgnoreCase);
+
   private async Task DownloadAsync(string url, string destination) {
+    if (!IsAllowedFirmwareUrl(url)) {
+      throw new InvalidOperationException($"Refusing to download SITL binary from untrusted URL: {url}");
+    }
     var tmp = destination + ".part";
     using (var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead)
                .ConfigureAwait(false)) {
@@ -388,9 +412,7 @@ public class SitlLauncher {
     }
     try {
       File.SetUnixFileMode(path,
-          UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-          UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-          UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+          UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     } catch (Exception ex) {
       Emit($"Could not set executable bit: {ex.Message}");
     }

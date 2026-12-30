@@ -22,7 +22,7 @@ using MissionPlannerAvalonia.Services;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
+public partial class ConfigJoystickViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private const int _maxAxis = 16;
 
   private readonly MAVLinkInterface _comPort = AppState.comPort;
@@ -77,8 +77,14 @@ public partial class ConfigJoystickViewModel : ViewModelBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
+  }
+
+  public void OnActivated() {
+    Pump();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   [RelayCommand]
   private void RefreshDevices() {

@@ -23,6 +23,28 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
   [ObservableProperty]
   private string _log = "";
 
+  internal static (string PrivateDatPath, string PublicDatPath) DeriveSiblingKeyPaths(
+      string pemSavePath) {
+    string dir = Path.GetDirectoryName(pemSavePath) ?? "";
+    string stem = Path.GetFileNameWithoutExtension(pemSavePath);
+    if (string.IsNullOrWhiteSpace(stem)) {
+      stem = "key";
+    }
+    return (
+        Path.Combine(dir, stem + "_private_key.dat"),
+        Path.Combine(dir, stem + "_public_key.dat"));
+  }
+
+  private static void WritePrivateKeyFile(string path, string content) {
+    File.WriteAllText(path, content);
+    if (!OperatingSystem.IsWindows()) {
+      try {
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+      } catch {
+      }
+    }
+  }
+
   public void GenerateKey(string pemSavePath) {
     try {
       _keyPair = SignedFW.GenerateKey();
@@ -31,12 +53,13 @@ public partial class ConfigSecureApViewModel : ViewModelBase {
       PemWriter pemWriter = new PemWriter(textWriter);
       pemWriter.WriteObject(_keyPair);
       pemWriter.Writer.Flush();
-      var privatekey = pemWriter.Writer.ToString();
+      var privatekey = pemWriter.Writer.ToString() ?? "";
 
-      File.WriteAllText(pemSavePath, privatekey);
-      File.WriteAllText(pemSavePath.Replace(".pem", "_private_key.dat"),
+      var (privDat, pubDat) = DeriveSiblingKeyPaths(pemSavePath);
+      WritePrivateKeyFile(pemSavePath, privatekey);
+      WritePrivateKeyFile(privDat,
           "PRIVATE_KEYV1:" + Convert.ToBase64String(((Ed25519PrivateKeyParameters)_keyPair.Private).GetEncoded()));
-      File.WriteAllText(pemSavePath.Replace(".pem", "_public_key.dat"),
+      File.WriteAllText(pubDat,
           "PUBLIC_KEYV1:" + Convert.ToBase64String(((Ed25519PublicKeyParameters)_keyPair.Public).GetEncoded()));
 
       PublicKeyText = Convert.ToBase64String(((Ed25519PublicKeyParameters)_keyPair.Public).GetEncoded());

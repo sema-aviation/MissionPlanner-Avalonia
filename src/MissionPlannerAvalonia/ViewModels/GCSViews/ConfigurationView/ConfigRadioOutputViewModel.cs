@@ -7,7 +7,7 @@ using MissionPlanner;
 
 namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
-public partial class ConfigRadioOutputViewModel : ViewModelBase, IDisposable {
+public partial class ConfigRadioOutputViewModel : ViewModelBase, IBackstageLifecycle, IDisposable {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
   private readonly DispatcherTimer _timer;
 
@@ -32,8 +32,14 @@ public partial class ConfigRadioOutputViewModel : ViewModelBase, IDisposable {
 
     _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
     _timer.Tick += (_, _) => Pump();
+  }
+
+  public void OnActivated() {
+    Pump();
     _timer.Start();
   }
+
+  public void OnDeactivated() => _timer.Stop();
 
   private void Pump() {
     var cs = _comPort.MAV.cs;
