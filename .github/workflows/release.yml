@@ -6,22 +6,22 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   APP: src/MissionPlannerAvalonia/MissionPlannerAvalonia.csproj
 
 jobs:
   validate-version:
-    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - name: Check tag matches current year.month (UTC)
+      - name: Check tag matches strict CalVer (vYYYY.M or vYYYY.M.patch)
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           V="${GITHUB_REF_NAME#v}"
-          if [[ ! "$V" =~ ^[0-9]{4}\.[0-9]{1,2}(\..+)?$ ]]; then
-            echo "::error::Tag '$GITHUB_REF_NAME' is not CalVer (expected vYYYY.M or vYYYY.M.patch)."
+          if [[ ! "$V" =~ ^[0-9]{4}\.[0-9]{1,2}(\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not strict CalVer (expected vYYYY.M or vYYYY.M.patch)."
             exit 1
           fi
           TAG_YEAR="${V%%.*}"
@@ -35,9 +35,19 @@ jobs:
           fi
           echo "OK: ${TAG_YEAR}.${TAG_MONTH} matches current UTC month."
 
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run unit tests before packaging
+        run: dotnet test tests/MissionPlannerAvalonia.Tests/MissionPlannerAvalonia.Tests.csproj -c Release
+
   package:
     needs: validate-version
-    if: always() && (needs.validate-version.result == 'success' || needs.validate-version.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -62,11 +72,15 @@ jobs:
         id: ver
         shell: bash
         run: |
-          REF="${GITHUB_REF_NAME:-dev}"
-          V="${REF#v}"
-          # Patch = 3rd CalVer field (default 0). Passed as VersionPatch so the app project's
-          # date-derived Version resolves to this; we must NOT pass a global -p:Version because
-          # it leaks into the shielded submodule's MetaDataExtractor ProjectReference.
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(date -u +%Y.%-m).0"
+          fi
+          if [[ ! "$V" =~ ^[0-9]{4}\.[0-9]{1,2}(\.[0-9]+)?$ ]]; then
+            echo "::error::Resolved version '$V' is not valid CalVer."
+            exit 1
+          fi
           IFS=. read -r _y _m _p <<< "$V"
           echo "v=$V" >> "$GITHUB_OUTPUT"
           echo "patch=${_p:-0}" >> "$GITHUB_OUTPUT"
@@ -76,6 +90,9 @@ jobs:
         if: matrix.rid == 'osx-arm64'
         shell: bash
         env:
+          VER: ${{ steps.ver.outputs.v }}
+          VER_PATCH: ${{ steps.ver.outputs.patch }}
+          VER_FV: ${{ steps.ver.outputs.fv }}
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -83,15 +100,14 @@ jobs:
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: |
-          V=${{ steps.ver.outputs.v }}
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/nkey.p8"' EXIT
           rm -rf out/osx dist
           dotnet publish "$APP" -c Release -r osx-arm64 --self-contained true \
             -p:DebugType=none -p:StripSymbols=true \
-            -p:VersionPatch="${{ steps.ver.outputs.patch }}" -p:FileVersion="${{ steps.ver.outputs.fv }}" -p:AssemblyVersion="${{ steps.ver.outputs.fv }}" \
+            -p:VersionPatch="$VER_PATCH" -p:FileVersion="$VER_FV" -p:AssemblyVersion="$VER_FV" \
             -o out/osx
 
-          # Import the Developer ID cert into a throwaway keychain when secrets are present;
-          # make-app.sh does hardened-runtime signing if SIGN_IDENTITY is exported, else ad-hoc.
           if [[ -n "$MACOS_CERT_P12" && -n "$MACOS_SIGN_IDENTITY" ]]; then
             KP="$(uuidgen)"
             KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
@@ -105,21 +121,19 @@ jobs:
             security default-keychain -s "$KEYCHAIN"
             rm -f "$RUNNER_TEMP/cert.p12"
             if ! security find-identity -v -p codesigning "$KEYCHAIN" | grep -q "Developer ID Application"; then
-              echo "::error::No Developer ID Application identity after import — check MACOS_CERT_P12 (must be built with OpenSSL -legacy) and MACOS_CERT_PASSWORD."
+              echo "::error::No Developer ID Application identity after import — check MACOS_CERT_P12 and MACOS_CERT_PASSWORD."
               exit 1
             fi
             export SIGN_IDENTITY="$MACOS_SIGN_IDENTITY"
           fi
 
           chmod +x build/macos/make-app.sh
-          ./build/macos/make-app.sh out/osx "$V" "dist/Mission Planner.app"
+          ./build/macos/make-app.sh out/osx "$VER" "dist/Mission Planner.app"
 
           mkdir -p upload
-          ZIP="upload/MissionPlannerAvalonia-$V-osx-arm64.zip"
+          ZIP="upload/MissionPlannerAvalonia-${VER}-osx-arm64.zip"
           ( cd dist && ditto -c -k --sequesterRsrc --keepParent "Mission Planner.app" "../$ZIP" )
 
-          # Notarize the zip, then staple the ticket onto the bundle and re-zip so the
-          # stapled .app is what ships. No creds (forks) => skip; ad-hoc build still uploads.
           if [[ -n "$MACOS_NOTARY_KEY" && -n "$MACOS_NOTARY_KEY_ID" && -n "$MACOS_NOTARY_ISSUER" ]]; then
             echo "$MACOS_NOTARY_KEY" | base64 -D > "$RUNNER_TEMP/nkey.p8"
             xcrun notarytool submit "$ZIP" \
@@ -134,16 +148,17 @@ jobs:
       - name: Package Windows (self-contained folder)
         if: matrix.rid == 'win-x64'
         shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.v }}
+          VER_PATCH: ${{ steps.ver.outputs.patch }}
+          VER_FV: ${{ steps.ver.outputs.fv }}
         run: |
-          V=${{ steps.ver.outputs.v }}
           rm -rf out/win stage
-          # Self-contained folder (loose dlls) so the auto-updater can diff and download only the
-          # changed files instead of the whole exe.
           dotnet publish "$APP" -c Release -r win-x64 --self-contained true \
             -p:DebugType=none \
-            -p:VersionPatch="${{ steps.ver.outputs.patch }}" -p:FileVersion="${{ steps.ver.outputs.fv }}" -p:AssemblyVersion="${{ steps.ver.outputs.fv }}" \
+            -p:VersionPatch="$VER_PATCH" -p:FileVersion="$VER_FV" -p:AssemblyVersion="$VER_FV" \
             -o out/win
-          DIR="MissionPlannerAvalonia-$V-win-x64"
+          DIR="MissionPlannerAvalonia-${VER}-win-x64"
           mkdir -p "stage/$DIR"
           cp -r out/win/. "stage/$DIR/"
           mkdir -p upload
@@ -152,18 +167,21 @@ jobs:
       - name: Package Linux (self-contained)
         if: matrix.rid == 'linux-x64'
         shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.v }}
+          VER_PATCH: ${{ steps.ver.outputs.patch }}
+          VER_FV: ${{ steps.ver.outputs.fv }}
         run: |
-          V=${{ steps.ver.outputs.v }}
           rm -rf out/linux
           dotnet publish "$APP" -c Release -r linux-x64 --self-contained true \
             -p:DebugType=none \
-            -p:VersionPatch="${{ steps.ver.outputs.patch }}" -p:FileVersion="${{ steps.ver.outputs.fv }}" -p:AssemblyVersion="${{ steps.ver.outputs.fv }}" \
+            -p:VersionPatch="$VER_PATCH" -p:FileVersion="$VER_FV" -p:AssemblyVersion="$VER_FV" \
             -o out/linux
           cp build/linux/missionplanner-avalonia.desktop out/linux/
           cp build/linux/missionplanner-avalonia.png out/linux/
           cp build/linux/install.sh out/linux/
           chmod +x out/linux/MissionPlannerAvalonia out/linux/install.sh
-          DIR="MissionPlannerAvalonia-$V-linux-x64"
+          DIR="MissionPlannerAvalonia-${VER}-linux-x64"
           mv out/linux "out/$DIR"
           mkdir -p upload
           tar -czf "upload/$DIR.tar.gz" -C out "$DIR"
@@ -171,43 +189,40 @@ jobs:
       - name: Build + sign update manifest
         shell: bash
         env:
+          VER: ${{ steps.ver.outputs.v }}
+          RID: ${{ matrix.rid }}
           SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          V=${{ steps.ver.outputs.v }}
-          RID=${{ matrix.rid }}
+          umask 077
+          KEYFILE="$RUNNER_TEMP/update_key.pem"
+          SIGFILE="$RUNNER_TEMP/update.sig.bin"
+          trap 'rm -f "$KEYFILE" "$SIGFILE"' EXIT
           case "$RID" in
             win-x64)   PUB=out/win ;;
             osx-arm64) PUB=out/osx ;;
-            linux-x64) PUB="out/MissionPlannerAvalonia-$V-linux-x64" ;;
+            linux-x64) PUB="out/MissionPlannerAvalonia-${VER}-linux-x64" ;;
           esac
           SITE="site/$RID"
           rm -rf "$SITE"; mkdir -p "$SITE"
-          NOTES="https://github.com/sema-aviation/MissionPlanner-Avalonia/releases/tag/v$V"
+          NOTES="https://github.com/sema-aviation/MissionPlanner-Avalonia/releases/tag/v${VER}"
           if [[ "$RID" == "osx-arm64" ]]; then
-            # macOS updates whole-bundle (notarization can't survive loose-file swaps). The manifest
-            # points at the notarized .app zip that the release job publishes as a release asset; the
-            # URL is deterministic from the tag, so it resolves once release + pages jobs finish.
-            ZIP="upload/MissionPlannerAvalonia-$V-osx-arm64.zip"
-            BUNDLE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/MissionPlannerAvalonia-$V-osx-arm64.zip"
+            ZIP="upload/MissionPlannerAvalonia-${VER}-osx-arm64.zip"
+            BUNDLE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VER}/MissionPlannerAvalonia-${VER}-osx-arm64.zip"
             BUNDLE_SHA=$(shasum -a 256 "$ZIP" | awk '{print $1}')
             BUNDLE_SIZE=$(stat -f%z "$ZIP")
-            python3 build/gen-manifest.py "$SITE" "$V" "$NOTES" "$SITE/manifest.json" \
-              --bundle-url "$BUNDLE_URL" --bundle-sha256 "$BUNDLE_SHA" --bundle-size "$BUNDLE_SIZE"
+            python3 build/gen-manifest.py "$SITE" "$VER" "$NOTES" "$SITE/manifest.json" \
+              --rid "$RID" --bundle-url "$BUNDLE_URL" --bundle-sha256 "$BUNDLE_SHA" --bundle-size "$BUNDLE_SIZE"
           else
             cp -R "$PUB"/. "$SITE"/
-            python3 build/gen-manifest.py "$SITE" "$V" "$NOTES" "$SITE/manifest.json"
+            python3 build/gen-manifest.py "$SITE" "$VER" "$NOTES" "$SITE/manifest.json" --rid "$RID"
           fi
-          # Sign the exact manifest bytes with the Ed25519 private key (raw 64-byte sig, base64).
-          printf '%s' "$SIGNING_KEY" > update_key.pem
-          # macOS runners ship LibreSSL, which lacks `pkeyutl -rawin`; pick an OpenSSL 3 binary.
+          printf '%s' "$SIGNING_KEY" > "$KEYFILE"
           OSSL=openssl
           for c in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl; do
             if "$c" version 2>/dev/null | grep -q '^OpenSSL 3'; then OSSL="$c"; break; fi
           done
-          "$OSSL" pkeyutl -sign -rawin -inkey update_key.pem -in "$SITE/manifest.json" -out update.sig.bin
-          # stdin keeps base64 portable: macOS BSD base64 rejects a positional file arg
-          base64 < update.sig.bin | tr -d '\n' > "$SITE/manifest.sig"
-          rm -f update_key.pem update.sig.bin
+          "$OSSL" pkeyutl -sign -rawin -inkey "$KEYFILE" -in "$SITE/manifest.json" -out "$SIGFILE"
+          base64 < "$SIGFILE" | tr -d '\n' > "$SITE/manifest.sig"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -224,6 +239,8 @@ jobs:
     needs: package
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -235,7 +252,6 @@ jobs:
           generate_release_notes: true
           prerelease: false
 
-  # Host the per-platform loose file tree + signed manifest for the in-app auto-updater.
   pages:
     needs: package
     if: startsWith(github.ref, 'refs/tags/')
@@ -260,7 +276,6 @@ jobs:
             mkdir -p "site/$rid"
             cp -R "$d"/. "site/$rid"/
           done
-          # || true: head's early exit SIGPIPEs ls; with pipefail that fails the step
           ls -R site | head -50 || true
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -33,12 +33,15 @@ def main():
     ap.add_argument("version")
     ap.add_argument("notes")
     ap.add_argument("out")
+    ap.add_argument("--rid")
     ap.add_argument("--bundle-url")
     ap.add_argument("--bundle-sha256")
     ap.add_argument("--bundle-size", type=int)
     a = ap.parse_args()
 
     manifest = {"version": a.version, "notes": a.notes}
+    if a.rid:
+        manifest["rid"] = a.rid
 
     if a.bundle_url:
         if not (a.bundle_sha256 and a.bundle_size):

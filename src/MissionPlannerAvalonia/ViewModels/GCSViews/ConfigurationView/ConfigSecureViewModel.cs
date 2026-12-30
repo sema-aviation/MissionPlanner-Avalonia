@@ -18,7 +18,7 @@ namespace MissionPlannerAvalonia.ViewModels.GCSViews.ConfigurationView;
 
 public partial class ConfigSecureViewModel : ViewModelBase {
   private readonly MAVLinkInterface _comPort = AppState.comPort;
-  private uint _sequence = 1;
+  private uint _sequence;
   private byte[]? _sessionKey;
 
   private Ed25519PrivateKeyParameters? _signingKey;
@@ -56,8 +56,8 @@ public partial class ConfigSecureViewModel : ViewModelBase {
 
     if (reply.Value.result == (byte)MAVLink.MAV_RESULT.ACCEPTED && reply.Value.data_length > 0) {
       _sessionKey = reply.Value.data.Take(reply.Value.data_length).ToArray();
-      SessionKeyText = BitConverter.ToString(_sessionKey).Replace("-", "");
-      AppendLog($"Session key ({_sessionKey.Length} bytes): {SessionKeyText}");
+      SessionKeyText = $"({_sessionKey.Length} bytes received)";
+      AppendLog($"Session key received ({_sessionKey.Length} bytes).");
     } else {
       AppendLog($"GET_SESSION_KEY {(MAVLink.MAV_RESULT)reply.Value.result}");
     }
@@ -221,7 +221,7 @@ public partial class ConfigSecureViewModel : ViewModelBase {
   };
 
   private MAVLink.mavlink_secure_command_reply_t? SendSecureCommand(uint operation, byte[] data, bool sign) {
-    var seq = _sequence++;
+    var seq = Interlocked.Increment(ref _sequence);
 
     var sig = sign ? MakeSignature(seq, operation, data) : Array.Empty<byte>();
     var sigLength = (byte)sig.Length;
@@ -318,8 +318,8 @@ public partial class ConfigSecureViewModel : ViewModelBase {
     }
 
     var raw = Convert.FromBase64String(text);
-    if (raw.Length > 32) {
-      raw = raw.Skip(raw.Length - 32).ToArray();
+    if (raw.Length != 32) {
+      throw new InvalidDataException($"Expected a 32-byte raw Ed25519 private key, got {raw.Length} bytes.");
     }
     return new Ed25519PrivateKeyParameters(raw, 0);
   }

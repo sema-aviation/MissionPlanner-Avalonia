@@ -37,8 +37,14 @@ public static class MavCmdInfo {
       if (!File.Exists(path)) {
         return;
       }
-      var doc = new XmlDocument();
-      doc.Load(path);
+      var settings = new XmlReaderSettings {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+      };
+      var doc = new XmlDocument { XmlResolver = null };
+      using (var xr = XmlReader.Create(path, settings)) {
+        doc.Load(xr);
+      }
       var root = doc.SelectSingleNode("/CMD/" + subtree);
       if (root == null) {
         return;
