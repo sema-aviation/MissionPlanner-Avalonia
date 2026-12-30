@@ -4,14 +4,14 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageVersion Include="Avalonia" Version="11.3.18" />
-    <PackageVersion Include="Avalonia.Desktop" Version="11.3.18" />
-    <PackageVersion Include="Avalonia.Themes.Fluent" Version="11.3.18" />
-    <PackageVersion Include="Avalonia.Fonts.Inter" Version="11.3.18" />
-    <PackageVersion Include="Avalonia.Diagnostics" Version="11.3.18" />
+    <PackageVersion Include="Avalonia" Version="11.3.24" />
+    <PackageVersion Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageVersion Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <PackageVersion Include="Avalonia.Fonts.Inter" Version="11.3.24" />
+    <PackageVersion Include="Avalonia.Diagnostics" Version="11.3.24" />
     <!-- Last 11.3.x release of DataGrid (12.x requires Avalonia 12, incompatible with Mapsui 5.1). -->
     <PackageVersion Include="Avalonia.Controls.DataGrid" Version="11.3.13" />
-    <PackageVersion Include="Avalonia.Controls.ColorPicker" Version="11.3.18" />
+    <PackageVersion Include="Avalonia.Controls.ColorPicker" Version="11.3.24" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageVersion Include="Mapsui.Avalonia" Version="5.1.0" />
     <PackageVersion Include="Mapsui.Tiling" Version="5.1.0" />
@@ -30,7 +30,7 @@
     <PackageVersion Include="VideoLAN.LibVLC.Mac" Version="3.1.3.1" />
     <PackageVersion Include="VideoLAN.LibVLC.Windows" Version="3.0.23.1" />
 
-    <PackageVersion Include="Avalonia.Headless.XUnit" Version="11.3.18" />
+    <PackageVersion Include="Avalonia.Headless.XUnit" Version="11.3.24" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
