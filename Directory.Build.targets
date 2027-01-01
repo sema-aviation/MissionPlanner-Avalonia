@@ -3,7 +3,7 @@
        the submodule so updating MissionPlanner does not create a permanent fork. -->
   <ItemGroup>
     <PackageReference Update="log4net" Version="3.7.0" />
-    <PackageReference Update="SharpCompress" Version="0.48.0" />
+    <PackageReference Update="SharpCompress" Version="0.51.0" />
     <PackageReference Update="SkiaSharp" Version="2.88.6"
                       Condition="'$(MSBuildProjectName)' != 'MissionPlannerAvalonia'" />
     <PackageReference Update="SkiaSharp.NativeAssets.Linux" Version="2.88.6" />
